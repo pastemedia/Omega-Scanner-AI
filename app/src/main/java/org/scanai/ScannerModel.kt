@@ -16,13 +16,14 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class Draft(val image: Bitmap, val corners: List<Corner>, val filter: Filter = Filter.SMART,
-                 val language: Language = Language.ENGLISH, val result: Bitmap? = null)
+                 val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false)
 
 class ScannerModel(val app: Application) : AndroidViewModel(app) {
-    private val db = Room.databaseBuilder(app,DatabaseStore::class.java,"library.db").build()
+    private val db = Room.databaseBuilder(app,DatabaseStore::class.java,"library.db").addMigrations(addMayek).build()
     private val library = db.library()
     val scans = library.all().stateIn(viewModelScope,SharingStarted.Eagerly, emptyList())
     var selected by mutableStateOf<String?>(null)
+    var reviewMayekId by mutableStateOf<String?>(null)
     var current by mutableStateOf<String?>(null)
     var camera by mutableStateOf(false)
     var draft by mutableStateOf<Draft?>(null)
@@ -30,6 +31,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
     var folder by mutableStateOf("")
     var language by mutableStateOf(Language.ENGLISH)
+    private var manipuri = false
     private var releaseJob: Job? = null
 
     private fun releaseAfterBatch() {
@@ -77,7 +79,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     private suspend fun open(file: File) {
         draft = withContext(Dispatchers.IO) {
             val image = decode(file)
-            Draft(image, detect(image) ?: frame, language=language)
+            Draft(image, detect(image) ?: frame, language=language, manipuri=manipuri)
         }
     }
 
@@ -93,7 +95,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
         draft = d.copy(result=withContext(Dispatchers.Default) { process(d.image,d.corners,d.filter) })
     }
 
-    fun commit(d: Draft) = task("Reading ${d.language.label} text") {
+    fun commit(d: Draft) = task(if (d.manipuri) "Reading Manipuri in Bengali script" else "Reading ${d.language.label} text") {
         val bitmap = requireNotNull(d.result)
         val existing = scans.value.find { it.doc.id==selected }
         val doc = existing?.doc ?: Document(UUID.randomUUID().toString(),
@@ -105,7 +107,12 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
             val ocr = try {
                 withContext(Dispatchers.IO) {
                     file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,94,it)) }
-                    try { OfflineReader.read(app,bitmap,d.language) } catch (_: Exception) { null }
+                    val precise = if (d.manipuri) try {
+                        OfflineReader.precise(app,bitmap,Language.BENGALI)
+                    } catch (_: Exception) { null } else null
+                    precise?.takeIf { it.text.isNotBlank() } ?: try {
+                        OfflineReader.read(app,bitmap,d.language)
+                    } catch (_: Exception) { null }
                 }
             } finally { releaseAfterBatch() }
             val page = Page(id,doc.id,existing?.entries?.size ?: 0,d.language.code,ocr?.text.orEmpty(),ocr?.boxes.orEmpty())
@@ -114,11 +121,14 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
                 library.save(listOf(page))
             }
             language = d.language
+            manipuri = d.manipuri
             selected = doc.id
             current = id
             draft = null
-            if (ocr==null) message = "Image saved. Text recognition failed. Retry from the text editor."
+            if (d.manipuri && MayekScript.hasSource(page.text)) reviewMayekId=id
+            else if (ocr==null) message = "Image saved. Text recognition failed. Retry from the text editor."
             else if (page.text.isBlank()) message = "Image saved. No text found."
+            else if (d.manipuri) message = "No Bengali script found. Check the recognized text."
         } catch (e: Exception) {
             if (e !is CancellationException) file.delete()
             throw e
@@ -131,6 +141,14 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun update(page: Page) = task("Saving text") { library.save(listOf(page)) }
+
+    fun saveMayek(page: Page, text: String?) = task("Saving Meitei Mayek") {
+        db.withTransaction {
+            library.save(listOf(page.withMayek(text)))
+            library.touch(page.documentId,System.currentTimeMillis())
+        }
+        message=if (text.isNullOrBlank()) "Conversion removed" else "Meitei Mayek saved separately"
+    }
 
     fun reread(page: Page, lang: Language, preview: (Page)->Unit) = task("Running deep OCR") {
         releaseJob?.cancel()
@@ -169,7 +187,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     fun output(scan: Scan,page: Page,format: Format,uri: Uri?,share: (File)->Unit) = task("Exporting") {
         val target = withContext(Dispatchers.IO) {
             val dir = File(app.cacheDir,"exports/${UUID.randomUUID()}").apply { mkdirs() }
-            val file = File(dir,"${safeName(scan.doc.title)}.${format.ext}")
+            val file = File(dir,format.fileName(scan.doc.title))
             try {
                 file.outputStream().use { export(app,scan,page,format,it) }
                 if (uri!=null) requireNotNull(app.contentResolver.openOutputStream(uri,"wt")).use { out ->

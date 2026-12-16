@@ -83,7 +83,7 @@ fun ReviewText(vm: ScannerModel, page: Page, close: ()->Unit) {
                     Text("Review text",style=MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick={
-                        vm.update(current.copy(text=text,boxes=editedBoxes(current.text,text,current.boxes)))
+                        vm.update(page.revise(text,editedBoxes(current.text,text,current.boxes),current.language))
                         close()
                     }) { Text("Save") }
                 }

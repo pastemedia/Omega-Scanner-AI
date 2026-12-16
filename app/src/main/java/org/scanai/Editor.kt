@@ -77,7 +77,19 @@ fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
                 Text("Drag corners to adjust")
                 TextButton(onClick={vm.draft=d.copy(corners=frame)}) { Text("Full page") }
             }
-        } else Languages(d.language) { vm.draft=d.copy(language=it) }
+        } else {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Language.entries.forEach { l ->
+                    FilterChip(!d.manipuri && d.language==l,
+                        { vm.draft=d.copy(language=l,manipuri=false) },{ Text(l.label) })
+                }
+                FilterChip(d.manipuri,
+                    { vm.draft=d.copy(language=Language.BENGALI,manipuri=true) },{ Text("Manipuri") })
+            }
+            if (d.manipuri) Text("Bengali script → Meitei Mayek draft",
+                style=MaterialTheme.typography.bodySmall)
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             Filter.entries.forEach { f ->
                 FilterChip(d.filter==f,{
@@ -89,7 +101,7 @@ fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
         }
         Button(onClick={ if (editing) vm.preview(d) else vm.commit(d) },
             modifier=Modifier.padding(12.dp).fillMaxWidth().height(52.dp)) {
-            Text(if (editing) "Preview page" else "Save and read text")
+            Text(if (editing) "Preview page" else if (d.manipuri) "Save and review Mayek" else "Save and read text")
         }
     }
 }

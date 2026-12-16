@@ -13,27 +13,46 @@ import java.io.OutputStream
 enum class Format(val ext: String, val mime: String, val title: String) {
     PDF("pdf","application/pdf","Searchable PDF"),
     JPEG("jpg","image/jpeg","Current page · JPEG"),
-    TEXT("txt","text/plain","All text · TXT")
+    TEXT("txt","text/plain","All text · TXT"),
+    MAYEK_PDF("pdf","application/pdf","Meitei Mayek · PDF"),
+    MAYEK_TEXT("txt","text/plain","Meitei Mayek · TXT");
+
+    val converted get() = this == MAYEK_PDF || this == MAYEK_TEXT
+
+    fun fileName(title: String) = safeName(title) + (if (converted) "-mayek" else "") + "." + ext
+
+    fun pageText(page: Page): String {
+        if (!converted || page.mayek == null) return page.text
+        check(!page.mayekNeedsReview) { "Review the Mayek copy of page ${page.position+1} before exporting." }
+        return page.mayek
+    }
 }
 
 fun Context.photo(id: String) = File(filesDir,"$id.jpg")
 
 fun export(context: Context, scan: Scan, current: Page, format: Format, out: OutputStream) {
     when (format) {
-        Format.TEXT -> out.write(scan.pages.joinToString("\n\n") { it.text }.toByteArray())
+        Format.TEXT, Format.MAYEK_TEXT -> out.write(scan.pages.joinToString("\n\n") { format.pageText(it) }.toByteArray())
         Format.JPEG -> context.photo(current.id).inputStream().use { it.copyTo(out) }
-        Format.PDF -> {
+        Format.PDF, Format.MAYEK_PDF -> {
             PDFBoxResourceLoader.init(context.applicationContext)
             PDDocument().use { pdf ->
                 fun font(name: String) = context.assets.open("$name.ttf").use { PDType0Font.load(pdf,it,true) }
                 val latin by lazy { font("latin") }
                 val bengali by lazy { font("bengali") }
+                val mayek by lazy {
+                    context.resources.openRawResource(R.font.mayek).use { PDType0Font.load(pdf,it,true) }
+                }
                 val glyphs = mutableMapOf<Char,PDType0Font?>()
                 fun fontFor(c: Char): PDType0Font? {
                     if (c in glyphs) return glyphs[c]
                     fun supports(f: PDType0Font) = runCatching { f.encode(c.toString()) }.isSuccess
                     val eastern = c in '\u0980'..'\u09ff' || c=='।' || c=='॥'
-                    val primary = if (eastern) bengali else latin
+                    val primary = when {
+                        c in '\uabc0'..'\uabff' || c in '\uaae0'..'\uaaff' -> mayek
+                        eastern -> bengali
+                        else -> latin
+                    }
                     val result = if (supports(primary)) primary
                         else (if (eastern) latin else bengali).takeIf(::supports)
                     glyphs[c] = result
@@ -48,7 +67,7 @@ fun export(context: Context, scan: Scan, current: Page, format: Format, out: Out
                     pdf.addPage(sheet)
                     PDPageContentStream(pdf,sheet).use { stream ->
                         stream.drawImage(image,0f,0f,width,height)
-                        val lines = page.text.lines()
+                        val lines = format.pageText(page).lines()
                         val boxes = page.boxes.split(';').map(LineBox::decode)
                         for ((i,line) in lines.withIndex()) {
                             if (line.isBlank()) continue

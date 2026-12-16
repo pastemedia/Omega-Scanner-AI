@@ -25,8 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,7 +138,38 @@ fun ScanButtons(label: String, camera: ()->Unit, pick: ()->Unit) {
 }
 
 @Composable
+private fun AboutScanAI(close: () -> Unit) {
+    val browser = LocalUriHandler.current
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("About ScanAI") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Author", style = MaterialTheme.typography.labelMedium)
+                Text("SB Luwang", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(16.dp))
+                Text("Company", style = MaterialTheme.typography.labelMedium)
+                Text("Omega Offset Printers", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(16.dp))
+                Text("Website", style = MaterialTheme.typography.labelMedium)
+                TextButton(contentPadding = PaddingValues(0.dp), onClick = {
+                    try {
+                        browser.openUri("https://omegaoffsetprinters.in")
+                    } catch (_: IllegalArgumentException) {
+                        Toast.makeText(context,"No browser available",Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("omegaoffsetprinters.in") }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Close") } }
+    )
+}
+
+@Composable
 private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pick: ()->Unit) {
+    var about by rememberSaveable { mutableStateOf(false) }
+    if (about) AboutScanAI { about = false }
     var query by rememberSaveable { mutableStateOf("") }
     val folders = scans.map { it.doc.folder }.filter { it.isNotEmpty() }.distinct().sorted()
     LaunchedEffect(folders) { if (vm.folder !in folders) vm.folder="" }
@@ -146,10 +180,15 @@ private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pi
             Text("ScanAI",Modifier.padding(start=10.dp),fontSize=26.sp,fontWeight=FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Text("On device",color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
+            IconButton(onClick = { about = true }) {
+                Icon(Icons.Default.Info, contentDescription = "About ScanAI")
+            }
         }
         if (scans.isNotEmpty()) {
             OutlinedTextField(query,{query=it},Modifier.padding(horizontal=16.dp).fillMaxWidth(),
                 placeholder={Text("Search names and scanned text")},singleLine=true,shape=RoundedCornerShape(18.dp),
+                textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=if (query.any { it in '\uabc0'..'\uabff' })
+                    remember { FontFamily(Font(R.font.mayek)) } else FontFamily.Default),
                 leadingIcon={Icon(Icons.Default.Search,null)})
             if (folders.isNotEmpty()) LazyRow(Modifier.padding(top=8.dp),contentPadding=PaddingValues(horizontal=16.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {

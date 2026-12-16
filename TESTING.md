@@ -1,3 +1,13 @@
+# ScanAI 0.3 test notes
+
+## Offline Manipuri conversion
+
+- The Kotlin conversion was compared with the forward direction of training/mayekscript.py in pastemedia/Manipuri-AI. Across 2,135 test inputs the resulting strings and review flags matched. These tests check consistency with the reference implementation. Linguistic accuracy still needs review by a fluent speaker.
+- The desktop test ran Tesseract 5.5 against the synthetic printed words in app/src/androidTest/assets/manipuri.jpg. The fast model dropped a vowel mark in মৈতৈলোন. The larger model preserved the word, so the Manipuri workflow uses that model first. To reproduce, run `tesseract app/src/androidTest/assets/manipuri.jpg stdout -l ben --tessdata-dir app/src/main/assets/accurate/tessdata` and compare against `app/src/main/assets/tessdata`.
+- Host tests cover explicit spelling suggestions, sign handling, mixed text, draft retention, library search and export selection. An SQLite migration check applied the two schema updates to a populated copy of the prior table layout. Existing rows, text, box coordinates and cascading deletion were preserved.
+- A desktop PDFBox harness using the compiled export routine and an Android resource adapter produced a sample PDF. Text extraction returned the saved Mayek words and digits. Regular PDF extraction returned the Bengali-script originals. A PDF font inspection confirmed embedded Unicode mappings.
+- The Android test package includes migration, printed word OCR, text conversion, PDF and TXT checks. These device tests were compiled only. Before production, test in airplane mode on real phones, including upgrades from v0.2, manual changes to the draft, source edits after conversion, mixed documents, unsupported characters, dark mode and keyboard input in both scripts.
+
 # ScanAI 0.2 test notes
 
 ## Desktop results
