@@ -1,4 +1,64 @@
+# ScanAI 0.5 training and evaluation
+
+Both printed Meitei Mayek models were retrained. Recognition remains offline and uses the same alphabet. The supported input is upright, single-column modern print with native digits. Handwriting, historical letters, mixed scripts, Western numerals and unfamiliar typefaces still require manual review. Use **Smart** on photographs. No user documents were used for training.
+
+## Results on pages kept out of training
+
+These are desktop regression tests on synthetic print. The two versions received identical images. Error counts are character insertions, deletions and substitutions over 13,570 Unicode code points after NFC normalization and whitespace collapsing. Percentages are pooled across all 24 pages. They do not estimate accuracy on real photographs.
+
+| Recognition path | 0.4.1 errors | 0.5 errors | Exact pages in 0.5 |
+|---|---:|---:|---:|
+| Smart cleanup and automatic OCR | 77 (0.567%) | 2 (0.015%) | 22 of 24 |
+| Automatic OCR without cleanup | 2,517 (18.55%) | 2,122 (15.64%) | 11 of 24 |
+| Fast model alone, original JPEG | 3,152 (23.23%) | 2,453 (18.08%) | 8 of 24 |
+| Deep model alone, original JPEG | 2,571 (18.95%) | 2,123 (15.64%) | 10 of 24 |
+
+The two remaining Smart errors both occurred on faint pages. All 47 native reference digits survived the Smart workflow in sequence, with no extra native digits. On unprocessed JPEGs, 1,990 of the new automatic errors came from the six faint pages, and 131 came from tilted pages. Inspect the preview and correct the crop and lighting before relying on text search.
+
+The set contains 405 distinct lines in Noto Sans Meetei Mayek Regular and Bold with 21–53 pixel type, three page sizes and four conditions covering clean, blurred, unevenly lit and tilted pages. No complete test line matched the base or new training and development lines. Words and font families can overlap. The fixtures were fixed before candidate evaluation. The model selection rule below used line-level development sets only.
+
+The automatic comparison ran the compiled Kotlin OfflineReader against Tesseract 5.5.0 via a Linux desktop adapter with Java2D bitmap scaling. The Smart comparison ran the compiled full-frame filter and straightener through OpenCV 4.10. The app uses Android OpenCV 4.12. Model-only tests used Tesseract LSTM single-block layout (PSM 6). The training kit contains test images, checksums, individual results and desktop adapter source. These measurements cover OCR of the selected page. They do not test live edge detection.
+
+## Training
+
+The original float checkpoints were verified against both 0.4.1 integer model files. The additional training introduced 7,168 generated lines across two stages. Separate development batches measured difficult print and punctuation. All optimization used the original alphabet and two existing LSTM architectures.
+
+1. Train each network for 8,000 additional iterations at learning rate 0.0006. Mix 5,120 newly rendered lines with 2,560 original training lines. Include small rasters, lighter ink, variable stroke weight, Gaussian blur, compression and bilinear enlargement.
+2. Train three more intervals of 1,000 iterations at learning rate 0.00045. Mix 2,048 new lines containing the native full stop ꯫ or genuine parentheses with 3,072 prior lines. This addresses an observed confusion between mid-line ꯫ and a closing parenthesis. No substitution rules or automatic spelling corrections were added.
+3. At each interval, export integer weights. Select the lowest unweighted mean Tesseract BCER across the three development sets for each network. Fast selected interval 3, Deep selected interval 1. Re-exporting the preserved float checkpoints reproduced both shipped files byte for byte.
+
+| Development set | 0.4.1 Fast | 0.5 Fast | 0.4.1 Deep | 0.5 Deep |
+|---|---:|---:|---:|---:|
+| Original 128 lines | 0.421% | 0.297% | 0.740% | 0.269% |
+| 384 degraded lines | 5.581% | 1.002% | 5.165% | 0.640% |
+| 256 punctuation lines | 8.309% | 0.583% | 8.946% | 0.199% |
+
+BCER here is the metric reported by Tesseract's lstmeval. It is distinct from the end-to-end page metric. The training scripts use Python, Pillow with RAQM, NumPy, Tesseract training tools and the fonts listed in the 0.4 notes below. The working directories must be new.
+
+```sh
+python tools/train_mayek.py /tmp/scanai-initial
+python tools/refine_mayek.py /tmp/scanai-initial /tmp/scanai-refined
+python tools/mayek_holdout.py generate /tmp/mayek-pages
+python tools/mayek_holdout.py score /tmp/mayek-pages app/src/main/assets/tessdata /tmp/fast-results
+python tools/mayek_holdout.py score /tmp/mayek-pages app/src/main/assets/accurate/tessdata /tmp/deep-results
+(cd app/src/main/assets && sha256sum -c models.sha256)
+```
+
+## Algorithm and regression checks
+
+The app looks for closely spaced strokes in uncovered regions. When small Mayek text occupies most detected lines, automatic OCR retries below a confidence of 86. An empty reading with visible strokes can trigger enlargement as well. On larger pages the app finds the text area from line boxes and ink, splits only through clear horizontal gaps, then doubles each crop independently. Each enlarged bitmap is capped at four megapixels. If a safe split is unavailable, the reader uses the original resolution. An incomplete set of strips is discarded. The app maps the new boxes back to the source page and combines scores by text length.
+
+On 13 development pages at 1600 × 2200, total errors fell from 668 to 2 across 16,226 characters. These examples helped guide the algorithm and contain repeated text. The five-page Mayek sample PDF is based on recognized text. Its extracted text matched all 74 words of the exported TXT. The 20 cleaned English and Bengali regression pages remained exact across 2,302 characters. The English and Bengali models were unchanged.
+
+## Android verification
+
+All 40 JVM tests and all 11 Android instrumentation tests passed. An Android 9 x86-64 emulator running 0.4.1 received the signed 0.5 universal APK in place. It launched with no default network. The tests checked all six model hashes after use, recognized text and line confidence in the three scripts, extracted PDF and TXT text, and checked that four small Mayek lines on a 1200 × 1500 page remained ordered and located within their source area. Android lint reported zero errors and two build warnings about the optional ARM-only architecture and kapt.
+
+Both APKs use the previous development certificate, have version code 7 and request no internet permission. The ARM64 build was checked for signatures, contents and library alignment only. Performance on a physical device and accuracy on real paper remain unverified. Test with local printed materials before production use.
+
 # ScanAI 0.4.1 audit
+
+These historical results and the three-file conversion check apply to the 0.4.1 source. The two Mayek models were replaced in 0.5.
 
 This Android preview keeps recognition on the device. The main gains are smaller APKs and lower memory use when processing and exporting scans. Printed Meitei Mayek recognition is experimental. The camera, recognition of real printed pages and ARM64 performance need testing on physical phones.
 

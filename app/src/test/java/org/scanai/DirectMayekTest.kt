@@ -6,14 +6,13 @@ import org.junit.Test
 class DirectMayekTest {
     @Test fun scaledRetryPreservesLineAlignmentAndConfidence() {
         val detected = Recognition("ꯂꯩ꯫\nꯁꯛꯂꯤ꯫","5,3,61,65,85;4,80,100,132,90",87)
-        assertFalse(detected.smallPrint(500,300))
+        assertFalse(detected.smallPrint())
         val mapped = detected.fromDoubleSize()
         assertEquals("2,1,31,33,85;2,40,50,66,90",mapped.boxes)
         assertEquals(detected.text,mapped.text)
         assertEquals(87,mapped.confidence)
-        assertTrue(mapped.smallPrint(500,300))
-        assertFalse(mapped.smallPrint(1600,1200))
-        assertFalse(Recognition("","").smallPrint(500,300))
+        assertTrue(mapped.smallPrint())
+        assertFalse(Recognition("","").smallPrint())
     }
 
     @Test fun directOcrIsOriginalSearchableText() {

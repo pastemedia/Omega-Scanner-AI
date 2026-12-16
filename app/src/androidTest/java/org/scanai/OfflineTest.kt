@@ -33,6 +33,30 @@ class OfflineTest {
         }
     }
 
+    @Test fun smallMayekOnLargeCanvasKeepsOriginalCoordinates() {
+        val sample = instrumentation.context.assets.open("mni.jpg").use { BitmapFactory.decodeStream(it) }
+        val page = Bitmap.createBitmap(1200,1500,Bitmap.Config.ARGB_8888)
+        try {
+            val area = Rect(610,870,878,1095)
+            Canvas(page).apply {
+                drawColor(Color.WHITE)
+                drawBitmap(sample,null,area,Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+            val result = OfflineReader.read(app,page,Language.MAYEK)
+            assertTrue(result.text,result.text.contains("ꯂꯥꯏꯔꯤꯛ"))
+            val boxes = result.boxes.split(';').map { requireNotNull(LineBox.decode(it)) }
+            assertEquals(4,boxes.size)
+            assertTrue(boxes.zipWithNext().all { (a,b) -> a.bottom <= b.top })
+            assertTrue(boxes.all {
+                it.left >= area.left && it.top >= area.top && it.right <= area.right && it.bottom <= area.bottom
+            })
+        } finally {
+            sample.recycle()
+            page.recycle()
+            OfflineReader.release()
+        }
+    }
+
     @Test fun readAndExport() {
         val pages=mutableListOf<Page>()
         try {

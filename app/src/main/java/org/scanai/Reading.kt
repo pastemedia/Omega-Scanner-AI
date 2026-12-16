@@ -34,16 +34,14 @@ data class Recognition(val text: String, val boxes: String, val confidence: Int 
     fun needsRetry() = text.isBlank() || confidence < 78 || text.none { it.isLetterOrDigit() } || hasOrphanMark(text)
 
     // Small Mayek signs above and below a line can disappear during binarization.
-    // Limit the enlarged bitmap to 4 MP, including when a whole page is imported.
-    internal fun smallPrint(width: Int, height: Int): Boolean {
-        if (width.toLong() * height > 1_000_000) return false
+    internal fun smallPrint(): Boolean {
         val lines = boxes.split(';').mapNotNull(LineBox::decode)
         return lines.count { it.bottom - it.top < 34 } > lines.size / 2
     }
 
-    internal fun fromDoubleSize(): Recognition = copy(boxes = boxes.split(';').joinToString(";") {
+    internal fun fromDoubleSize(x: Int = 0, y: Int = 0): Recognition = copy(boxes = boxes.split(';').joinToString(";") {
         val b = LineBox.decode(it) ?: return@joinToString ""
-        b.copy(left=b.left/2, top=b.top/2, right=(b.right+1)/2, bottom=(b.bottom+1)/2).encode()
+        b.copy(left=x+b.left/2, top=y+b.top/2, right=x+(b.right+1)/2, bottom=y+(b.bottom+1)/2).encode()
     })
 
     // Confidence alone can reward segmentation that finds just a title. Discount
@@ -95,15 +93,18 @@ fun editedBoxes(original: String, edited: String, boxes: String): String {
     }.joinToString(";")
 }
 
+internal fun brightness(rgb: Int) =
+    ((rgb shr 16 and 255) + 2*(rgb shr 8 and 255) + (rgb and 255))/4
+
 // Confidence covers only characters the engine found. Look for a run of rows
 // with repeated dark strokes in gaps between or beyond its text lines.
 internal inline fun missingTextBand(
-    width: Int, height: Int, boxes: String, readRow: (Int, IntArray) -> Unit
+    width: Int, height: Int, boxes: String, finePrint: Boolean = false, readRow: (Int, IntArray) -> Unit
 ): Boolean {
-    if (width<64 || height<32 || boxes.isEmpty()) return false
+    if (width<64 || height<32 || boxes.isEmpty() && !finePrint) return false
     val covered = BooleanArray(height)
-    val stride = maxOf(1,height/640)
-    val margin = stride*2
+    val margin = maxOf(1,height/640)*2
+    val stride = if (finePrint) minOf(2,margin/2) else margin/2
     for (encoded in boxes.split(';')) {
         val box = LineBox.decode(encoded) ?: continue
         val first = maxOf(0,box.top-margin)
@@ -111,11 +112,11 @@ internal inline fun missingTextBand(
         for (y in first until last) covered[y] = true
     }
     val pixels = IntArray(width)
-    val dx = maxOf(1,width/900)
-    var consecutive = 0
+    val dx = if (finePrint) 1 else maxOf(1,width/900)
+    var hits = 0
     for (y in margin until height-margin step stride) {
         if (covered[y]) {
-            consecutive = 0
+            hits = 0
             continue
         }
         readRow(y,pixels)
@@ -123,8 +124,7 @@ internal inline fun missingTextBand(
         var strokes = 0
         var ink = 0
         for (x in dx until width-dx step dx) {
-            val rgb = pixels[x]
-            val value = ((rgb shr 16 and 255) + 2*(rgb shr 8 and 255) + (rgb and 255))/4
+            val value = brightness(pixels[x])
             if (value<150 && !dark) {
                 strokes++
                 dark=true
@@ -132,8 +132,15 @@ internal inline fun missingTextBand(
             if (value>185) dark=false
             if (dark) ink++
         }
-        consecutive = if (strokes>=6 && ink*dx in width/80..width/2) consecutive+1 else 0
-        if (consecutive>=4) return true
+        if (finePrint) {
+            // Tiny marks may have a blank row in the middle of the ink band.
+            val hit = strokes >= 4 && ink in maxOf(6,width/360)..width/2
+            hits = ((hits shl 1) and 31) or (if (hit) 1 else 0)
+            if (hits.countOneBits() >= 3) return true
+        } else {
+            hits = if (strokes>=6 && ink*dx in width/80..width/2) hits+1 else 0
+            if (hits>=4) return true
+        }
     }
     return false
 }

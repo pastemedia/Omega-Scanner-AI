@@ -46,10 +46,17 @@ object OfflineReader : Recognizer {
         return tess
     }
 
-    private fun retry(read: Recognition, image: Bitmap): Boolean =
-        read.needsRetry() || missingTextBand(image.width,image.height,read.boxes) { y, pixels ->
+    private fun missedInk(image: Bitmap, read: Recognition, mayek: Boolean) =
+        missingTextBand(image.width,image.height,read.boxes,mayek) { y, pixels ->
             image.getPixels(pixels,0,image.width,0,y,image.width,1)
         }
+
+    private fun retry(read: Recognition, image: Bitmap, language: Language): Boolean {
+        if (read.needsRetry()) return true
+        val mayek = language == Language.MAYEK
+        if (mayek && read.confidence < 86 && read.smallPrint()) return true
+        return missedInk(image,read,mayek)
+    }
 
     // Auto layout can split short Mayek lines into multiple columns, disrupting reading order.
     private fun layout(language: Language, alternate: Boolean = false): Int {
@@ -59,13 +66,30 @@ object OfflineReader : Recognizer {
 
     private fun retryRead(tess: TessBaseAPI, image: Bitmap, language: Language,
                           first: Recognition, alternate: Boolean): Recognition {
-        if (language != Language.MAYEK || !first.smallPrint(image.width,image.height)) {
-            return recognize(tess,image,layout(language,alternate))
+        if (language == Language.MAYEK && (first.smallPrint() ||
+                (first.text.isBlank() && missedInk(image,first,true)))) {
+            val strips = textStrips(image.width,image.height,first.boxes) { y, row ->
+                image.getPixels(row,0,image.width,0,y,image.width,1)
+            }
+            val readings = mutableListOf<Recognition>()
+            for (strip in strips) {
+                val crop = Bitmap.createBitmap(image,strip.left,strip.top,strip.width,strip.height)
+                val larger = try {
+                    Bitmap.createScaledBitmap(crop,strip.width*2,strip.height*2,true)
+                } finally { if (crop !== image) crop.recycle() }
+                val reading = try {
+                    recognize(tess,larger,layout(language)).fromDoubleSize(strip.left,strip.top)
+                } finally { larger.recycle() }
+                // Never promote just the successful strips over a complete first pass.
+                if (reading.text.isBlank()) break
+                readings.add(reading)
+            }
+            if (readings.isNotEmpty() && readings.size == strips.size) return joinStrips(readings)
+            // A manual Deep OCR pass already tried the native resolution.
+            if (alternate && first.text.isNotBlank()) return first
+            return recognize(tess,image,layout(language))
         }
-        val larger = Bitmap.createScaledBitmap(image,image.width*2,image.height*2,true)
-        return try {
-            recognize(tess,larger,layout(language)).fromDoubleSize()
-        } finally { larger.recycle() }
+        return recognize(tess,image,layout(language,alternate))
     }
 
     @Synchronized
@@ -76,7 +100,7 @@ object OfflineReader : Recognizer {
             release()
             return precise(context,image,language)
         }
-        if (!retry(quick,image)) return quick
+        if (!retry(quick,image,language)) return quick
         return try {
             val second = retryRead(getEngine(context,language,true),image,language,quick,
                 alternate = quick.text.isBlank())
@@ -91,7 +115,7 @@ object OfflineReader : Recognizer {
     fun precise(context: Context, image: Bitmap, language: Language): Recognition {
         val tess = getEngine(context,language,true)
         val first = recognize(tess,image,layout(language))
-        if (!retry(first,image)) return first
+        if (!retry(first,image,language)) return first
         return try {
             first.choose(retryRead(tess,image,language,first,alternate = true),language)
         } catch (_: Exception) {

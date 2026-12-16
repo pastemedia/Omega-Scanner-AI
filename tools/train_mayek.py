@@ -59,8 +59,9 @@ def font(path, size):
     return ImageFont.truetype(str(path), size)
 
 
-def render(text, rng, fonts):
-    size = rng.randint(28, 64)
+def render(text, rng, fonts, size=None):
+    if size is None:
+        size = rng.randint(28, 64)
     face = font(rng.choice(fonts), size)
     sheet = Image.new("L", ((len(text) + 4) * size * 2, size * 3), 255)
     draw = ImageDraw.Draw(sheet)
@@ -85,13 +86,15 @@ def render(text, rng, fonts):
 
 def batch(job):
     index, fonts = job
-    rng = random.Random(2701 + index)
-    name = f"lines-{index:03}"
+    return write_lines(f"lines-{index:03}", random.Random(2701 + index), fonts, render)
+
+
+def write_lines(name, rng, fonts, renderer, make_text=sentence):
     images = []
     with open(name + ".box", "w", encoding="utf-8") as boxes:
         for page in range(64):
-            text = sentence(rng)
-            im = render(text, rng, fonts)
+            text = make_text(rng)
+            im = renderer(text, rng, fonts)
             images.append(im)
             for char in text + "\t":
                 print(char, 0, 0, im.width, im.height, page, file=boxes)
