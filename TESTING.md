@@ -1,3 +1,82 @@
+# ScanAI 0.8 perspective correction
+
+## What the measurements mean
+
+Photographing a rectangle at an angle makes the far edge shorter and can compress one dimension. Even a perfectly straightened page can look stretched if the output proportions are wrong. The new estimator infers the page's width-to-height ratio before the scanner warps the original pixels.
+
+These tests cover flat printed sheets. They do not establish equivalence to a calibrated scanner, optical resolution, color accuracy or reliable physical dimensions on a phone. Curled book pages, lens distortion, motion blur, glare and cropped photos can defeat the model. If the paper and desk look alike, check the outline and use the corner handles. A4, Letter and Legal are shape overrides, with no guarantee of physical print size. Use Original for color-critical material.
+
+## End-to-end comparison
+
+The final test used 72 simulated photos with known corners and sheet proportions, plus six controls without a visible sheet. It was generated with seed 91457203 after the perspective model was trained. The geometry code was fixed before scoring this set. Later changes to Smart cleanup were driven by the separate A4 chart. Rerunning the final build produced the same geometric results. The first 72 photos, seed 8130421, were used for detector development and are reported separately.
+
+| Final test | 0.7 | 0.8 |
+|---|---:|---:|
+| Correct automatic outlines | 70/72 | 70/72 |
+| False crops on printed controls | 0/6 | 0/6 |
+| Mean corner distance on detected sheets | 3.03 px | 1.55 px |
+| Worst corner distance on detected sheets | 15.07 px | 1.97 px |
+| Mean aspect error, same 70 sheets | 6.31% | 0.28% |
+| 90th percentile aspect error, same 70 sheets | 18.07% | 0.61% |
+| Mean aspect error, all 25 views at 30° or steeper | 13.55% | 0.48% |
+| Mean aspect error including both missed crops | 8.32% | 2.45% |
+| Median aspect error including both missed crops | 3.40% | 0.16% |
+| Visible registration marks, all pages | 287/288 | 288/288 |
+
+The scanner missed the same pale portrait sheet and pale receipt on a light desk in both versions. These remain full-frame images until manual cropping. The uncropped receipt alone had a 150.66% aspect error. The worst 0.8 error on an automatically cropped sheet was 3.42%. The separate live luma path also found 70/72 and rejected all six controls on both versions. This is a desktop simulation of the camera buffer.
+
+A hit requires all four predicted corners to be within 3% of the image short side from the correct points. Aspect error is 100 times the absolute difference between the output ratio divided by the true ratio and one. Metrics use the final Smart image including any text deskew. At least two pixels of teal ink must survive within a window near each projected registration mark. This test checks visibility only. Marks also remain visible on full images when detection fails.
+
+Both sets have 24 portrait pages, 24 landscape pages and 24 receipts, with lighting gradients, blur, noise, JPEG compression, wood patterns, clutter, shadows and pale desks. All examples are synthetic. The test calls the app's compiled Kotlin detector and Smart processor with a desktop bitmap adapter, OpenCV 4.10 and no EXIF hint. Android uses OpenCV 4.12. Desktop numbers cannot predict speed, battery use or real-world accuracy on your phone.
+
+## Training the perspective model
+
+The 6 → 16 → 8 → 1 neural network learns to predict log focal length in units of the long image side. It has 257 learned coefficients including biases. It does not infer text or invent missing content. The weights live in CameraWeights.kt and run with Kotlin math offline. The six OCR files are unchanged.
+
+- Starting from 260,000 simulated projections of random rectangles, 138,135 valid views were retained. Training used 124,321 and early-stopping validation used 13,814. The trainer ran for 57 epochs and restored the best validation weights. Variations include focal length, rotation, tilt, viewing distance, offsets in the optical center and corner noise. No photos or user documents were used in fitting.
+- A unit-square homography gives the two page directions. Orthogonality constrains focal length, but a near-parallel pair of edges makes direct division unstable. The network uses the magnitudes of the two perspective terms, their product, the signed angle term, a bounded focal estimate and the shortest projected side. The app also considers a consistent 35 mm equivalent focal length from EXIF, when available. The metric page ratio comes from the lengths of the two recovered 3D directions. Implausible geometry falls back to the previous edge-length estimate.
+- On 21,183 separate simulated projections with noisy corners, median aspect error was 7.06% with the previous estimate, 1.34% with a fixed focal length and 0.48% with the network. The 90th percentile fell from 33.46% with edge lengths to 3.96% with the trained network. This isolates the model equations in Python before Android safeguards and rounding. It does not measure page detection.
+- The deployment check verified all 257 coefficients inside both APKs. The compiled Kotlin estimator matched NumPy on all 21,183 projections to within 2 × 10⁻¹³ in normalized focal units. Running the complete Kotlin aspect calculation, including input rounding and fallback checks, gave median error 0.48% and 90th percentile error 4.02% on these projections.
+- Repeating training in the same environment reproduced CameraWeights.kt byte for byte. Training used NumPy 2.3.5 and scikit-learn 1.8.0. Different library versions and CPUs can affect optimization.
+
+## Edge and cleanup checks
+
+The still detector searches at a 720 pixel long edge and retries at up to 1,080 pixels on a miss. A lighting estimate from the frame corners can separate pale paper from a smooth background gradient. A bounded line search recovers interrupted edges. Full-resolution refinement fits up to 64 profiles per side and validates support near both ends. It runs only on automatic proposals. If refinement is unreliable, the previous coarse outline is kept. The live luma analysis stays capped at 640 pixels. Manual corners and Full page remain available.
+
+- On the development photos, hits rose from 69/72 to 72/72. All six controls were rejected. The existing crop suite remained at 18/18 sheets and 8/8 controls on both paths.
+- On a separate development stress set of broken borders, interruptions and difficult shadows, still-image hits rose from 9 to 18 of 20, live luma from 12 to 18. Both 0.8 paths rejected 10/10 controls, up from 8/10. Two difficult sheets were still missed.
+- Smart cleanup now keeps broad printed fills from serving as their own white reference. It excludes shadow bands connected to the page boundary and checks for thin strokes before reducing the contrast boost. Across eight cleanup charts, mean color error (ΔE76, lower is better) for the printed color panel improved from 12.96 to 8.92. Marker error improved from 8.05 to 7.16. Stamp error stayed at 8.73. The two photo controls were unchanged and the eight-chart text-block error rate stayed at 0.097%.
+- On the existing OCR regression pages, automatic Smart recognition again made five errors in 20,183 Meitei Mayek characters, zero in 1,342 English characters and zero in 960 Bengali characters. These checks used already framed inputs to isolate cleanup from changes to camera geometry.
+
+## A4 test chart
+
+Print the supplied A4 sheet at actual size. Measure the 100 mm ruler on the print, then photograph it straight on and at an angle. Check all four crosshairs, grid spacing, the outer circle, color patches and small type in the saved scan. A printer or PDF reader can scale the page. Use the reference print for comparison.
+
+For the included simulated photo, the 300 dpi reference render was projected at 35.34° tilt onto a 2,400 × 3,200 image, with blur, a lighting gradient and compression. The automatic result measured 1,829 × 2,588 with 0.049% aspect error. The largest corner error was 1.66 pixels. An ellipse fit on the Smart image measured the outer circle at 348.57 × 348.77 pixels. The ratio of opposite crosshair separations was within 0.034% of the intended ratio. Gray patch centers remained in increasing order, although the two palest patches were nearly indistinguishable.
+
+The searchable sample PDF uses the compiled app exporter with a desktop Android adapter and unedited OCR. The chart includes a grid and fine rules that resemble characters. Small labels, ruler numbers, line patterns and reading order contain OCR errors. The raw recognized text differs from the source PDF text by 192 edits in 1,088 characters after whitespace normalization. This includes reading-order differences. Compare the visible image with the original before relying on text search. A 300 dpi input render does not establish 300 dpi of resolved camera detail.
+
+## Reproduction
+
+Run from the source root with Python 3, NumPy, scikit-learn and Pillow. Scoring also requires a built Android project, a JDK and desktop OpenCV Java bindings. Set OPENCV_JAR and OPENCV_NATIVE to the matching jar and native library. Put the latter's dependencies on the system library path. Use fresh output directories.
+
+```sh
+python tools/train_perspective.py /tmp/scanai-camera
+cmp /tmp/scanai-camera/CameraWeights.kt app/src/main/java/org/scanai/CameraWeights.kt
+./gradlew testDebugUnitTest assembleDebugAndroidTest lintDebug assemblePreview
+classes=app/build/tmp/kotlin-classes/debug
+python tools/perspective_eval.py /tmp/scanai-test --seed 91457203
+python tools/score_perspective.py /tmp/scanai-test "$classes" /tmp/scanai-scored
+python tools/edge_stress.py /tmp/scanai-stress
+python tools/crop_eval.py score /tmp/scanai-stress "$classes" /tmp/scanai-edges
+```
+
+## Android verification
+
+The signed preview APKs use version code 10, package org.scanai and the same development signing certificate as 0.7. Both passed signature checks and ABI checks, with the six OCR hashes verified and no internet permission. The universal APK contains ARM64, ARMv7 and x86-64 libraries. All 53 JVM tests passed. Android lint reported zero errors and the existing two warnings about kapt and optional ARM-only packaging.
+
+An upgrade from 0.7 to the first 0.8 preview succeeded offline. After the cleanup revision, all 25 Android instrumentation tests passed with the final signed universal APK on an Android 9 x86-64 emulator without a default network route. The app launched offline. The suite covers oblique sheets, corner marks, interrupted edges, a lighting gradient, gray patches, OCR, migration and searchable PDF export. The ARM64 APK received package checks only. Physical phone and scanner comparisons remain outstanding.
+
 # ScanAI 0.7 training and performance
 
 ## Printed Meitei Mayek

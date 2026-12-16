@@ -76,6 +76,32 @@ class CleanupTest {
         } finally { source.recycle() }
     }
 
+    @Test fun smartKeepsPrintedGrayPatchesAndRemovesAnEdgeToEdgeShadow() {
+        assertTrue(OpenCVLoader.initLocal())
+        val source = Bitmap.createBitmap(1000,1400,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(source)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint()
+        val steps = listOf(32,64,96,128,160,192,224)
+        for ((i,tone) in steps.withIndex()) {
+            paint.color = Color.rgb(tone,tone,tone)
+            canvas.drawRect(120f+100*i,655f,220f+100*i,745f,paint)
+        }
+        paint.shader = LinearGradient(850f,0f,900f,0f,Color.WHITE,
+            Color.rgb(155,155,155),Shader.TileMode.MIRROR)
+        canvas.drawRect(850f,0f,950f,1400f,paint)
+        val page = process(source,frame,Filter.SMART)
+        try {
+            val tones = steps.indices.map { Color.red(page.getPixel(170+100*it,700)) }
+            assertTrue(tones.toString(),tones.zipWithNext().all { (a,b) -> b-a >= 14 })
+            assertTrue(tones.toString(),tones[3] in 100..150)
+            assertTrue(Color.red(page.getPixel(900,350)) > 190)
+        } finally {
+            page.recycle()
+            source.recycle()
+        }
+    }
+
     @Test fun darkPhotoBypassesPaperCorrection() {
         assertTrue(OpenCVLoader.initLocal())
         val source = Bitmap.createBitmap(256,320,Bitmap.Config.ARGB_8888)

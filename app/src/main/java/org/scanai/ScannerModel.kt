@@ -17,7 +17,8 @@ import java.util.UUID
 
 data class Draft(val image: Bitmap, val corners: List<Corner>, val filter: Filter = Filter.SMART,
                  val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false,
-                 val autoCorners: List<Corner>? = null) {
+                 val autoCorners: List<Corner>? = null, val shape: PaperShape = PaperShape.AUTO,
+                 val focalHint: Double? = null) {
     init {
         require(!manipuri || language == Language.BENGALI) { "Conversion requires Bengali-script input" }
     }
@@ -96,7 +97,8 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
             val side = scanLimit(device.memoryClass,device.isLowRamDevice)
             val image = decode(file,side)
             val automatic = detect(image)
-            Draft(image, automatic ?: frame, language=language, manipuri=manipuri, autoCorners=automatic)
+            Draft(image, automatic ?: frame, language=language, manipuri=manipuri, autoCorners=automatic,
+                focalHint=cameraHint(file,image))
         }
     }
 
@@ -107,7 +109,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun preview(d: Draft) = task("Preparing page") {
-        draft = d.copy(result=withContext(Dispatchers.Default) { process(d.image,d.corners,d.filter) })
+        draft = d.copy(result=withContext(Dispatchers.Default) { process(d.image,d.corners,d.filter,d.shape,d.focalHint) })
     }
 
     fun commit(d: Draft) = task(if (d.manipuri) "Reading Manipuri in Bengali script" else "Reading ${d.language.label} text") {

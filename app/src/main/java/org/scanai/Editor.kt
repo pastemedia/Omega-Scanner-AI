@@ -273,6 +273,23 @@ private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
                 }, label={ Text("Auto crop") })
                 FilterChip(selected=d.corners==frame, onClick={ vm.draft=d.copy(corners=frame) },
                     label={ Text("Full page") })
+                if (d.corners != frame) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        FilterChip(selected=d.shape != PaperShape.AUTO, onClick={ menu=true },
+                            label={ Text(d.shape.label) }, trailingIcon={
+                                Icon(Icons.Default.ArrowDropDown,"Choose page proportions")
+                            })
+                        DropdownMenu(expanded=menu,onDismissRequest={ menu=false }) {
+                            PaperShape.entries.forEach { shape ->
+                                DropdownMenuItem(text={ Text(shape.label) },onClick={
+                                    menu=false
+                                    vm.draft=d.copy(shape=shape)
+                                })
+                            }
+                        }
+                    }
+                }
                 Text(if (detected == null) "Drag to crop" else "Drag corners",
                     style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
             }

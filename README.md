@@ -1,10 +1,18 @@
-# ScanAI 0.7 • Android preview
+# ScanAI 0.8 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
 **Website** [omegaoffsetprinters.in](https://omegaoffsetprinters.in)
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
+
+## Automatic perspective correction in 0.8
+
+1. Set a flat sheet on a contrasting surface with all four edges visible. Keep the camera as parallel to the page as possible for sharper detail. ScanAI now checks weak edges at a second resolution and refines each side on the full photo.
+2. Check **Auto crop** or drag the handles into place. Leave **Auto shape** selected for automatic perspective correction. The bundled neural network estimates camera geometry so text keeps its proportions. If a page still looks stretched, tap **Auto shape** and choose **A4**, **Letter** or **Legal**. **Edge lengths** uses the previous estimate. These settings control proportions only.
+3. Tap **Preview page**. Use **Smart** to reduce shadows and protect gray fills. Compare **Original** for charts, artwork or colored forms. If no boundary is detected, the editor keeps the whole image. Drag the corners to define a page. **Full page** skips perspective correction.
+
+On 72 new simulated camera views, 0.7 and 0.8 both found 70 sheets. On those same sheets, mean error in the width-to-height ratio fell from 6.31% to 0.28%. Including both uncropped photos, the mean fell from 8.32% to 2.45%. Both misses were pale sheets on pale desks. See [measurements, training and limitations](TESTING.md). A physical scanner comparison is still needed. Automatic correction assumes a flat rectangular page and cannot recover detail lost to blur, glare or curved pages.
 
 ## Changes in 0.7
 
@@ -29,14 +37,14 @@ Use **Smart** for scanned pages, especially when one side is darker. Check the *
 
 ## Included from 0.4.1
 
-- The ARM64 download is 31.0 MB and the universal download is 69.1 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
+- The 0.8 ARM64 download is 31.1 MB and the universal download is 69.2 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
 - The library loads document summaries. Text search runs in the background. Review drafts survive rotation, and a failed save keeps your edits open. Save your work before closing the app.
 - Auto capture uses the visible preview area and waits for a fresh, stable outline after focusing, changing the torch or resuming the camera.
 - Long PDF exports use temporary private storage to reduce memory use. Leave enough free space for the PDF and temporary copies. Bengali and Mayek vowel signs are preserved in exported filenames.
 
 ## Install
 
-1. Choose **ScanAI-0.7-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.7-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
+1. Choose **ScanAI-0.8-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.8-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
 2. Open the APK in Files. If Android requests permission, allow this installer to install unknown apps. You can turn that permission off immediately after installing.
 3. If you installed the original ScanAI preview, choose **Update**. Both APKs share its app ID and signing certificate. Keep the installed app and its data. If Android refuses the update, try the universal APK or export your documents before considering a reinstall.
 4. Start ScanAI in airplane mode. Choose **New scan** and allow camera access, or choose **Import** to select an image already on your phone.
@@ -96,8 +104,10 @@ See [TESTING.md](TESTING.md) for the model evaluation, training commands and And
 
 ## Included assets
 
+- The camera estimator was trained on synthetic perspective projections. [Training code](tools/train_perspective.py) exports [the neural network weights](app/src/main/java/org/scanai/CameraWeights.kt) as Kotlin constants. The Android app needs no Python or model downloads.
+
 - English and Bengali traineddata from https://github.com/tesseract-ocr/tessdata_fast and https://github.com/tesseract-ocr/tessdata_best under Apache 2.0. The Deep OCR files in assets/accurate/tessdata are integer conversions of the corresponding best networks. See [the conversion tool](tools/quantize_ocr.py). Both sets ship in each APK. The app checks the private model copy against the bundled SHA-256 manifest on first load in each process and replaces outdated files locally.
 - Noto Sans, Noto Sans Meetei Mayek and Noto Sans Bengali from https://github.com/notofonts/noto-fonts under SIL OFL 1.1.
 - License texts are included under app/src/main/assets. Android dependencies and versions are listed in app/build.gradle.
 - The Bengali-script Manipuri to Meitei Mayek converter is a Kotlin adaptation of [MayekScript](https://github.com/pastemedia/Manipuri-AI/blob/main/training/mayekscript.py) by SB Luwang, Omega Offset Printers. No desktop translation service, Python runtime or remote API is required.
-- The two mni.traineddata files are custom Meitei Mayek LSTM models trained from scratch using [the base trainer](tools/train_mayek.py), 110 example tokens and synthetic syllables. The [fine-tuning script](tools/refine_mayek.py) adds 7,168 generated training lines. The models use no external OCR weights, online services or user scans.
+- The [0.7 print trainer](tools/train_print.py) produced the bundled Mayek update. The two mni.traineddata files are custom Meitei Mayek LSTM models trained from scratch using [the base trainer](tools/train_mayek.py), 110 example tokens and synthetic syllables. The [fine-tuning script](tools/refine_mayek.py) adds 7,168 generated training lines. The models use no external OCR weights, online services or user scans.

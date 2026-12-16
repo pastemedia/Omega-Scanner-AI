@@ -3,6 +3,7 @@ package org.scanai
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.Point
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
@@ -134,12 +135,60 @@ private fun paperMap(small: Mat, light: Mat, scene: Exposure, boost: Mat): Boole
                     abs(nearby-direct) > 22)) white[i] = smooth[i]
         }
         light.put(0,0,white)
+        protectFills(small,light,boost)
         Imgproc.GaussianBlur(light,light,Size(5.0,5.0),1.0)
         return true
     } finally {
         field.release()
         mask.release()
         estimate.release()
+    }
+}
+
+// A broad gray fill can survive text removal and become its own white point.
+// Recover the surrounding field only on compact, two-sided dips. A gradual
+// lighting ramp is unchanged by closing. Leave isolated noise alone.
+private fun protectFills(input: Mat, light: Mat, boost: Mat) {
+    val radius = (minOf(light.cols(),light.rows())/15).coerceAtMost(24)
+    if (radius < 8) return
+    val k = 2.0*radius+1
+    val wide = Imgproc.getStructuringElement(Imgproc.MORPH_RECT,Size(k,k))
+    val small = Imgproc.getStructuringElement(Imgproc.MORPH_RECT,Size(5.0,5.0))
+    val clean = Mat()
+    val mask = Mat()
+    try {
+        Imgproc.morphologyEx(light,clean,Imgproc.MORPH_CLOSE,wide)
+        Core.subtract(clean,light,mask)
+        Imgproc.threshold(mask,mask,6.0,255.0,Imgproc.THRESH_BINARY)
+        Imgproc.morphologyEx(mask,mask,Imgproc.MORPH_OPEN,small)
+        if (!Core.hasNonZero(mask)) return
+        // Do not darken an empty fold. A local black-hat filter distinguishes
+        // small strokes from a broad dip, so faded type across a fold still
+        // receives contrast. Limit all work to the low-resolution thumbnail.
+        val strokes = Mat()
+        try {
+            Imgproc.cvtColor(input,strokes,Imgproc.COLOR_RGBA2GRAY)
+            Imgproc.morphologyEx(strokes,strokes,Imgproc.MORPH_BLACKHAT,small)
+            Imgproc.threshold(strokes,strokes,18.0,255.0,Imgproc.THRESH_BINARY)
+            Imgproc.dilate(strokes,strokes,wide)
+            Core.subtract(mask,strokes,strokes)
+            boost.setTo(Scalar.all(0.0),strokes)
+        } finally { strokes.release() }
+        // Folds and cast shadows often run to the edge of the page. Join
+        // the mask perimeter and remove the entire connected band.
+        val unused = Mat()
+        try {
+            Imgproc.rectangle(mask,Point(),Point(mask.cols()-1.0,mask.rows()-1.0),Scalar.all(255.0),3)
+            Imgproc.floodFill(mask,unused,Point(),Scalar.all(0.0))
+        } finally { unused.release() }
+        Imgproc.dilate(mask,mask,small)
+        clean.copyTo(light,mask)
+        boost.setTo(Scalar.all(0.0),mask)
+    } finally {
+        clean.release()
+        mask.release()
+        small.release()
+        wide.release()
     }
 }
 

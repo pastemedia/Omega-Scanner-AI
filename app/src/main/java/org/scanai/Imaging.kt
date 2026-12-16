@@ -54,6 +54,11 @@ fun decode(file: File, maxSide: Int = 2400): Bitmap {
     }
 }
 
+internal fun cameraHint(file: File, image: Bitmap): Double? = runCatching {
+    val mm = ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,0)
+    equivalentFocal(mm,image.width,image.height)
+}.getOrNull()
+
 fun rotate(image: Bitmap): Bitmap = Bitmap.createBitmap(image,0,0,image.width,image.height,
     Matrix().apply { postRotate(90f) }, true)
 
@@ -63,23 +68,36 @@ private inline fun <T> withMats(block: (MutableList<Mat>)->T): T {
 }
 
 fun detect(bitmap: Bitmap): List<Corner>? = withMats { mats ->
-    val scale = min(1f,720f/max(bitmap.height,bitmap.width))
-    val small = Bitmap.createScaledBitmap(bitmap,(bitmap.width*scale).roundToInt().coerceAtLeast(1),
-        (bitmap.height*scale).roundToInt().coerceAtLeast(1),true)
     val rgba = Mat().also { mats.add(it) }
-    try { Utils.bitmapToMat(small,rgba) } finally { if (small !== bitmap) small.recycle() }
     val gray = Mat().also { mats.add(it) }
-    Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
-    rgba.release()
-    val points = pageOutline(gray) ?: return@withMats null
-    // The fitted boundary straddles paper and desk. Sample just inside it on
-    // the still image so the perspective warp doesn't drag in a dark fringe.
+    val size = max(bitmap.height,bitmap.width)
+    var scale = 1f
+    fun proposal(limit: Int): List<Corner>? {
+        scale = min(1f,limit.toFloat()/size)
+        val small = Bitmap.createScaledBitmap(bitmap,(bitmap.width*scale).roundToInt().coerceAtLeast(1),
+            (bitmap.height*scale).roundToInt().coerceAtLeast(1),true)
+        try { Utils.bitmapToMat(small,rgba) } finally { if (small !== bitmap) small.recycle() }
+        Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
+        rgba.release()
+        return pageOutline(gray)
+    }
+    // Retry weak boundaries at a finer scale only on a still photo, never in
+    // the live analyzer. A candidate still needs support from all four sides.
+    val coarse = proposal(720) ?: (if (size > 720) proposal(1080) else null) ?: return@withMats null
+    if (scale < 1f) {
+        Utils.bitmapToMat(bitmap,rgba)
+        Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
+        rgba.release()
+    }
+    val refined = preciseOutline(gray, coarse)
+    val points = refined ?: coarse
+    val trim = if (refined != null) 1.1f else 1.1f/scale
     val inset = points.indices.map { i ->
         val p = points[i]
         fun step(q: Corner): Corner {
             val dx = q.x-p.x
             val dy = q.y-p.y
-            val k = 1.1f / hypot(dx*gray.cols(),dy*gray.rows())
+            val k = trim / hypot(dx*(gray.cols()-1),dy*(gray.rows()-1))
             return Corner(dx*k,dy*k)
         }
         val a = step(points[(i+1)%4])
@@ -89,7 +107,11 @@ fun detect(bitmap: Bitmap): List<Corner>? = withMats { mats ->
     inset.takeIf(::validCrop) ?: points
 }
 
-fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap = withMats { mats ->
+fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap =
+    process(image,corners,filter,PaperShape.AUTO,null)
+
+internal fun process(image: Bitmap, corners: List<Corner>, filter: Filter,
+                     shape: PaperShape, focalHint: Double?): Bitmap = withMats { mats ->
     require(validCrop(corners))
     // Preserve independent ownership of the preview without a full-size JNI round trip.
     if (filter == Filter.ORIGINAL && corners == frame)
@@ -100,13 +122,14 @@ fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap = with
     val warped = if (corners == frame) src else {
         val p = corners.map { Point(it.x.toDouble()*(image.width-1),it.y.toDouble()*(image.height-1)) }
         fun dist(i: Int,j: Int) = hypot(p[i].x-p[j].x,p[i].y-p[j].y)
-        // A close edge can be much longer than the opposite one. Estimate the
-        // aspect from both pairs and keep the pixel count of the longer edges.
+        // Retain the pixel budget of the near edges. Rectify directly from
+        // the original pixels to the recovered proportions in a single warp.
         val top = 1+dist(0,1)
         val bottom = 1+dist(2,3)
         val left = 1+dist(0,3)
         val right = 1+dist(1,2)
-        val aspect = sqrt(top*bottom/(left*right))
+        val edgeAspect = sqrt(top*bottom/(left*right))
+        val aspect = pageAspect(corners,image.width,image.height,edgeAspect,shape,focalHint)
         val area = max(top,bottom)*max(left,right)
         val width = sqrt(area*aspect)
         val height = sqrt(area/aspect)

@@ -7,6 +7,35 @@ import org.junit.Test
 import org.opencv.android.OpenCVLoader
 
 class BoundaryTest {
+    @Test fun interruptedPerspectiveEdgesDoNotRequireOneConnectedContour() {
+        assertTrue(OpenCVLoader.initLocal())
+        val image = ByteBuffer.allocateDirect(640*480)
+        for (y in 0 until 480) for (x in 0 until 640) {
+            val page = x >= 88+y/14 && x <= 560-y/12 && y >= 45+x/18 && y <= 425-x/24
+            // Two obstructions interrupt every edge of the tilted sheet.
+            val hidden = x in 296..344 || y in 216..264
+            image.put((if (page && !hidden) 215 else 100).toByte())
+        }
+        image.rewind()
+        val points = requireNotNull(detectLuma(image,640,640,480))
+        val expected = listOf(Corner(91f,50f),Corner(554f,75f),Corner(527f,404f),Corner(118f,421f))
+        points.forEachIndexed { i, p ->
+            assertEquals(expected[i].x,p.x*639,3f)
+            assertEquals(expected[i].y,p.y*479,3f)
+        }
+    }
+
+    @Test fun rejectsWideDarkRulesSurroundedByWhitePaper() {
+        assertTrue(OpenCVLoader.initLocal())
+        val image = ByteBuffer.allocateDirect(640*480)
+        for (y in 0 until 480) for (x in 0 until 640) {
+            val rule = x in 90..550 && y in 60..420 && (x !in 114..526 || y !in 84..396)
+            image.put((if (rule) 44 else 235).toByte())
+        }
+        image.rewind()
+        assertNull(detectLuma(image,640,640,480))
+    }
+
     @Test fun recoversStraightSidesAndIgnoresPrintedTables() {
         assertTrue(OpenCVLoader.initLocal())
         val image = Bitmap.createBitmap(640,480,Bitmap.Config.ARGB_8888)

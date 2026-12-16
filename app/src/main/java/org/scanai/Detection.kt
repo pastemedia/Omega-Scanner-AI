@@ -79,10 +79,20 @@ internal fun pageOutline(source: Mat): List<Corner>? {
         val edges = if (scale >= 1) gray else reduced.also {
             Imgproc.resize(gray,it,Size(),scale,scale,Imgproc.INTER_AREA)
         }
+        // Faint paper on a light desk can be less pronounced than a gentle
+        // lighting gradient. Test the flattened mask against the original pixels.
+        if (leveledMask(edges,mask)) findPaper()?.let { return it }
         Imgproc.Canny(edges,mask,13.0,29.0)
         findPaper(Imgproc.RETR_LIST)?.let { return it }
         Imgproc.Canny(edges,mask,4.0,10.0)
-        return findPaper(Imgproc.RETR_LIST)
+        findPaper(Imgproc.RETR_LIST)?.let { return it }
+        // A shadow or objects touching the sheet may join its contour to the
+        // desk. Only then try independent straight sides, with a stricter veto.
+        for (corners in lineCandidates(gray)) {
+            val refined = refineBoundary(corners,pixels,width,height) ?: continue
+            if (supportedByPaper(refined,pixels,width,height,strict=true)) return refined
+        }
+        return null
     } finally {
         gray.release()
         reduced.release()
@@ -95,9 +105,52 @@ internal fun pageOutline(source: Mat): List<Corner>? {
     }
 }
 
+// A small corner patch estimates the visible backing, provided the four
+// patches are consistent with a gradual illumination change. Extrapolate
+// the bilinear background from patch centers, not from the image bounds.
+private fun leveledMask(input: Mat, output: Mat): Boolean {
+    val scale = min(1.0,320.0/max(input.cols(),input.rows()))
+    val small = Mat()
+    try {
+        Imgproc.resize(input,small,Size(),scale,scale,Imgproc.INTER_AREA)
+        val w = small.cols()
+        val h = small.rows()
+        if (min(w,h) < 64) return false
+        val pixels = ByteArray(w*h)
+        small.get(0,0,pixels)
+        val size = (min(w,h)/40).coerceAtLeast(3)
+        fun backing(x: Int,y: Int): Float {
+            var sum = 0
+            for (row in y until y+size) for (col in x until x+size)
+                sum += pixels[row*w+col].toInt() and 255
+            return sum.toFloat()/(size*size)
+        }
+        val a = backing(0,0)
+        val b = backing(w-size,0)
+        val c = backing(w-size,h-size)
+        val d = backing(0,h-size)
+        val low = minOf(a,b,c,d)
+        if (low < 100 || maxOf(a,b,c,d)-low !in 4f..112f || abs(a+c-b-d) > 22) return false
+        val origin = (size-1)*.5f
+        for (y in 0 until h) {
+            val t = (y-origin)/(h-size)
+            val left = a+(d-a)*t
+            val step = (b+(c-b)*t-left)/(w-size)
+            for (x in 0 until w) {
+                val i = y*w+x
+                val difference = (pixels[i].toInt() and 255)-left-(x-origin)*step
+                pixels[i] = if (difference >= 5) (-1).toByte() else 0
+            }
+        }
+        output.create(h,w,CvType.CV_8UC1)
+        output.put(0,0,pixels)
+        return Core.countNonZero(output) > w*h/10
+    } finally { small.release() }
+}
+
 // A printed table or text block has similar paper brightness on both sides of its border.
 // Test several positions on each edge so a shadow or a single text line cannot decide the crop.
-private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h: Int): Boolean {
+private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h: Int, strict: Boolean = false): Boolean {
     val distance = (min(w,h)*.018f).coerceIn(3f,10f)
     fun brightness(x: Float,y: Float): Int {
         val row = y.roundToInt().coerceIn(0,h-1)
@@ -107,6 +160,7 @@ private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h:
     var light = 0
     var dark = 0
     var missing = 0
+    var pairedBorders = 0
     for (i in points.indices) {
         val a = points[i]
         val b = points[(i+1)%4]
@@ -115,6 +169,7 @@ private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h:
         val scale = distance/hypot(dx,dy)
         var brighter = 0
         var darker = 0
+        var paired = 0
         for (step in 1..9) {
             val x = a.x*(w-1)+dx*step/10
             val y = a.y*(h-1)+dy*step/10
@@ -123,9 +178,18 @@ private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h:
             // Reject printed frames (same paper beyond the ink) and broad lighting ramps.
             val inside = brightness(x-dy*scale*2.2f,y+dx*scale*2.2f)
             val outside = brightness(x+dy*scale*2.2f,y-dx*scale*2.2f)
+            // Very wide printed rules can cover the usual probe distances. Look
+            // for the same pale paper returning on both sides of a dark band.
+            val paper = max(inner,outer)
+            if (paper >= 145 && min(inner,outer) <= paper-60 &&
+                abs(brightness(x-dy*scale*5,y+dx*scale*5)-paper) < 20 &&
+                abs(brightness(x+dy*scale*5,y-dx*scale*5)-paper) < 20) paired++
             val near = 3f/hypot(dx,dy)
             val stepContrast = brightness(x-dy*near,y+dx*near)-brightness(x+dy*near,y-dx*near)
-            if (inner-outer >= 4 && inside-outside >= 4 && stepContrast >= max((inner-outer)*.58f,(inside-outside)*.39f)) brighter++
+            if (inner-outer >= 4 && inside-outside >= 4 && stepContrast >= max((inner-outer)*.58f,(inside-outside)*.39f)) {
+                // Check beyond even a broad printed rule before accepting a line-only crop.
+                if (!strict || inside-brightness(x+dy*scale*4,y-dx*scale*4) >= 4) brighter++
+            }
             if (outer-inner >= 6 && outside-inside >= 6 && -stepContrast >= (outer-inner)*.54f) {
                 // Dense text on a white sheet can look like a dark rectangle after closing.
                 // Accept dark paper only if its margin stays dark and relatively even.
@@ -139,9 +203,94 @@ private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h:
         }
         if (brighter >= 5) light++
         if (darker >= 5) dark++
+        if (paired >= 6) pairedBorders++
         if (max(darker,brighter) < 4) missing++
     }
-    return missing == 0 && (light >= 3 || dark >= 3)
+    if (pairedBorders >= 3) return false
+    return if (strict) light == 4 else missing == 0 && (light >= 3 || dark >= 3)
+}
+
+// Unit normal pointing from the candidate side towards the frame centre.
+private data class LineCandidate(val nx: Double,val ny: Double,val c: Double,val score: Double) {
+    fun intersection(other: LineCandidate, w: Int, h: Int): Corner? {
+        val det = nx*other.ny - ny*other.nx
+        if (abs(det) < .62) return null
+        val x = (c*other.ny - ny*other.c)/det/(w-1)
+        val y = (nx*other.c - c*other.nx)/det/(h-1)
+        if (x !in .015.. .985 || y !in .015.. .985) return null
+        return Corner(x.toFloat(),y.toFloat())
+    }
+}
+
+private fun lineCandidates(gray: Mat): List<List<Corner>> {
+    val sample = Mat()
+    val edges = Mat()
+    val lines = Mat()
+    try {
+        // Bound the preview work independently of sensor resolution. Reject very
+        // busy fields of edges and flat frames before voting on straight lines.
+        val scale = min(1.0,320.0/max(gray.cols(),gray.rows()))
+        Imgproc.resize(gray,sample,Size(),scale,scale,Imgproc.INTER_AREA)
+        val w = sample.cols()
+        val h = sample.rows()
+        val short = min(w,h)
+        if (short < 80) return emptyList()
+        Imgproc.Canny(sample,edges,5.0,13.0)
+        if (Core.countNonZero(edges) !in short..(w*h/4)) return emptyList()
+        Imgproc.HoughLinesP(edges,lines,1.0,PI/180,(short*.12).toInt(),short*.18,short*.04)
+        if (lines.rows() < 4) return emptyList()
+        val xy = IntArray(4*min(64,lines.rows()))
+        lines.get(0,0,xy)
+        val pixels = ByteArray(w*h)
+        sample.get(0,0,pixels)
+        fun value(x: Double,y: Double) = pixels[y.roundToInt().coerceIn(0,h-1)*w +
+            x.roundToInt().coerceIn(0,w-1)].toInt() and 255
+        val sides = List(4) { mutableListOf<LineCandidate>() }
+        for (i in xy.indices step 4) {
+            val x = xy[i].toDouble()
+            val y = xy[i+1].toDouble()
+            val dx = xy[i+2]-x
+            val dy = xy[i+3]-y
+            val length = hypot(dx,dy)
+            if ((x+dx*.5)/w !in .02.. .98 || (y+dy*.5)/h !in .02.. .98) continue
+            val sign = if (dx*(h*.5-y) > dy*(w*.5-x)) 1 else -1
+            val nx = -dy*sign/length
+            val ny = dx*sign/length
+            val c = x*nx+y*ny
+            val distance = nx*w*.5+ny*h*.5-c
+            if (distance < short*.10) continue
+            val side = if (abs(nx) > abs(ny)) {
+                if (nx > 0) 3 else 1
+            } else if (ny > 0) 0 else 2
+            // Prefer long segments with a sustained brightness step, never
+            // merely a high edge vote count from a table grid or printed text.
+            var support = 0
+            for (j in 1..7) {
+                val sx = x + dx*j/8
+                val sy = y + dy*j/8
+                if (value(sx+nx*4,sy+ny*4) - value(sx-nx*4,sy-ny*4) >= 4) support++
+            }
+            if (support >= 4) sides[side].add(LineCandidate(nx,ny,c,support*length))
+        }
+        if (sides.any { it.isEmpty() }) return emptyList()
+        val top = sides.map { group -> group.sortedByDescending { it.score }.take(2) }
+        val candidates = mutableListOf<Pair<Double,List<Corner>>>()
+        for (a in top[0]) for (b in top[1]) for (c in top[2]) for (d in top[3]) {
+            val p = listOf(d.intersection(a,w,h) ?: continue,a.intersection(b,w,h) ?: continue,
+                b.intersection(c,w,h) ?: continue,c.intersection(d,w,h) ?: continue)
+            val corners = pageCorners(p,w.toFloat()/h) ?: continue
+            val area = p.indices.sumOf { i ->
+                val j = (i+1)%4
+                (p[i].x*p[j].y-p[j].x*p[i].y).toDouble()
+            }/2
+            if (area in .18.. .94) candidates.add((a.score+b.score+c.score+d.score)*area to corners)
+        }
+        return candidates.sortedByDescending { it.first }.take(3).map { it.second }
+    } finally {
+        sample.release()
+        edges.release()
+        lines.release()
+    }
 }
 
 // Fit each side independently. Intersecting the fitted lines recovers the actual
