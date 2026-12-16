@@ -74,4 +74,56 @@ class CurvatureTest {
             try { assertNull(flattenText(page)) } finally { page.release() }
         }
     }
+
+    @Test fun skipsStaggeredCellsInsideStraightRules() {
+        // Each column is individually flat, with different cell padding.
+        val page = sheet { x,_ -> bend(56+((x-56)/112.0).roundToInt()*112) }
+        try {
+            for (base in lines) {
+                val y = base+10.0
+                Imgproc.line(page,Point(52.0,y),Point(619.0,y),Scalar.all(26.0))
+            }
+            assertNull(flattenText(page))
+        } finally { page.release() }
+    }
+
+    @Test fun skipsIndependentColumnsButKeepsOrdinaryTilt() {
+        val columns = sheet { x,_ ->
+            val cell = (x-56)/112
+            if ((x-56)%112 < 10) null else bend(112+cell*112)
+        }
+        val tilted = sheet { x,_ -> .06*(x-width/2) }
+        try {
+            assertNull(flattenText(columns))
+            assertEquals(0.0,skewDegrees(columns),.001)
+            assertEquals(Math.toDegrees(atan(.06)),skewDegrees(tilted),.2)
+        } finally {
+            columns.release()
+            tilted.release()
+        }
+    }
+
+    @Test fun straightensShortTiltedLinesWithWideMargins() {
+        val page = sheet { x,y ->
+            if (x < 385 && y in 136..340 && y%68 == 0) .13*(x-56) else null
+        }
+        try {
+            assertEquals(Math.toDegrees(atan(.13)),skewDegrees(page),.2)
+        } finally { page.release() }
+    }
+
+    @Test fun skipsDecorativeWavesWithoutPrintedStrokes() {
+        val pixels = ByteArray(width*height) { -1 }
+        for (base in 50 until 800 step 27) for (x in 47 until 625) {
+            val row = base+(11*sin(5*PI*x/width)).roundToInt()
+            pixels[row*width+x] = 26
+            pixels[(row+1)*width+x] = 26
+        }
+        val page = Mat(height,width,CvType.CV_8UC1)
+        try {
+            page.put(0,0,pixels)
+            assertNull(flattenText(page))
+            assertEquals(0.0,skewDegrees(page),.001)
+        } finally { page.release() }
+    }
 }

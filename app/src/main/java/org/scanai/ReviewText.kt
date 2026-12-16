@@ -1,6 +1,5 @@
 package org.scanai
 
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,11 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
@@ -38,30 +33,6 @@ private fun markUncertain(indices: Set<Int>) = VisualTransformation { input ->
 }
 
 private enum class ReviewAction { DISCARD, RETRY, SAVE_VISIBLE }
-
-@Composable
-fun ZoomPage(page: Page, modifier: Modifier) {
-    var scale by remember(page.id) { mutableFloatStateOf(1f) }
-    var pan by remember(page.id) { mutableStateOf(Offset.Zero) }
-    Box(modifier.clipToBounds().pointerInput(page.id) {
-        detectTransformGestures { center, delta, zoom, _ ->
-            val updated = (scale*zoom).coerceIn(1f,6f)
-            val focus = center - Offset(size.width/2f,size.height/2f)
-            val translation = focus + (pan-focus)*(updated/scale) + delta
-            val x = size.width*(updated-1)/2f
-            val y = size.height*(updated-1)/2f
-            pan = Offset(translation.x.coerceIn(-x,x),translation.y.coerceIn(-y,y))
-            scale = updated
-        }
-    }) {
-        SavedImage(page,Modifier.fillMaxSize().graphicsLayer {
-            scaleX=scale
-            scaleY=scale
-            translationX=pan.x
-            translationY=pan.y
-        },1600)
-    }
-}
 
 @Composable
 internal fun ReviewText(vm: ScannerModel, session: ReviewSession, close: ()->Unit) {

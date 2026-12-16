@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -83,7 +84,8 @@ fun CameraScreen(model: ScannerModel) {
     val shutter = remember(view) { AutoShutter() }
     var active by remember(view) { mutableStateOf(true) }
     val main = remember { ContextCompat.getMainExecutor(context) }
-    var automatic by remember { mutableStateOf(true) }
+    // A rotation starts a new camera session but must not re-enable the shutter.
+    var automatic by rememberSaveable { mutableStateOf(true) }
     var detected by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<CaptureHint?>(null) }
     var outline by remember { mutableStateOf<FloatArray?>(null) }

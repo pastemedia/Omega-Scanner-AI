@@ -6,9 +6,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,7 +34,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -226,38 +229,38 @@ private fun CropCanvas(image: ImageBitmap, corners: List<Corner>, update: (List<
 @Composable
 fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
     val editing = d.result==null
-    Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick=back) { Text(if (editing) "Discard" else "Back") }
-            Spacer(Modifier.weight(1f))
-            Text(if (editing) "Crop page" else "Review",fontWeight=FontWeight.Bold)
-            Spacer(Modifier.weight(1f))
+    // Keep the inspection point while reprocessing a filter or a fold.
+    // Returning to the crop editor starts a new inspection.
+    val zoom = remember(d.image,editing) { PageZoom() }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=4.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick=back) {
+                if (editing) Icon(Icons.Default.Close,"Discard page")
+                else Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back to crop")
+            }
+            Text(if (editing) "Crop page" else "Review",Modifier.weight(1f),
+                style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+            if (!editing) TextButton(onClick=zoom::toggle) {
+                Text(if (zoom.scale>1f) "Fit" else "Zoom")
+            }
             TextButton(onClick={vm.turn(d)}) { Text("Rotate") }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // On short landscape screens keep the entire photo and its corner handles visible.
-            if (maxHeight < 360.dp && maxWidth >= 480.dp) {
-                Row(Modifier.fillMaxSize(), verticalAlignment=Alignment.CenterVertically) {
-                    EditorPhoto(vm,d,Modifier.weight(1f).fillMaxHeight())
-                    EditorControls(vm,d,Modifier.width(264.dp).verticalScroll(rememberScrollState()))
-                }
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    EditorPhoto(vm,d,Modifier.weight(1f).fillMaxWidth())
-                    EditorControls(vm,d,Modifier.fillMaxWidth())
-                }
-            }
+        PageLayout(Modifier.weight(1f).fillMaxWidth(),page={ area ->
+            EditorPhoto(vm,d,zoom,area)
+        }) {
+            EditorControls(vm,d,Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
-private fun EditorPhoto(vm: ScannerModel, d: Draft, modifier: Modifier) {
+private fun EditorPhoto(vm: ScannerModel, d: Draft, zoom: PageZoom, modifier: Modifier) {
     val image = d.result ?: d.image
     val preview = remember(image) { image.asImageBitmap() }
     Box(modifier.background(Color(0xFF15211F)), contentAlignment=Alignment.Center) {
         if (d.result == null) CropCanvas(preview,d.corners) { vm.draft=d.copy(corners=it) }
-        else Image(preview,"Scanned image",Modifier.fillMaxSize().padding(16.dp))
+        else InspectImage(preview,"Scanned image",zoom,Modifier.fillMaxSize().padding(10.dp))
     }
 }
 
@@ -304,13 +307,24 @@ private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
             else if (d.language == Language.MAYEK) Text("Experimental OCR · check each line",
                 style = MaterialTheme.typography.bodySmall)
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal=6.dp),
+            horizontalArrangement=Arrangement.spacedBy(2.dp)) {
             Filter.entries.forEach { f ->
-                FilterChip(d.filter==f,{
-                    if (d.filter==f) return@FilterChip
-                    val next=d.copy(filter=f,result=null)
-                    if (editing) vm.draft=next else vm.preview(next)
-                },{ Text(f.label) })
+                val selected = d.filter == f
+                val colors = MaterialTheme.colorScheme
+                val shape = RoundedCornerShape(18.dp)
+                Box(Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp).clip(shape)
+                    .selectable(selected,role=Role.RadioButton) {
+                        if (!selected) {
+                            val next = d.copy(filter=f,result=null)
+                            if (editing) vm.draft=next else vm.preview(next)
+                        }
+                    },contentAlignment=Alignment.Center) {
+                    Text(f.label,style=MaterialTheme.typography.labelLarge,
+                        color=if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                        modifier=Modifier.background(if (selected) colors.primary else Color.Transparent,shape)
+                            .padding(horizontal=8.dp,vertical=7.dp))
+                }
             }
         }
         if (d.filter == Filter.SMART) {
@@ -326,7 +340,7 @@ private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
             }
         }
         Button(onClick={ if (editing) vm.preview(d) else vm.commit(d) },
-            modifier=Modifier.padding(12.dp).fillMaxWidth().height(52.dp)) {
+            modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp).fillMaxWidth().heightIn(min=52.dp)) {
             Text(if (editing) "Preview page" else if (d.manipuri) "Save and review Mayek" else "Save and read text")
         }
     }

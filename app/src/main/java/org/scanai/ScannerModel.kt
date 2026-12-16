@@ -121,13 +121,13 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
         val doc = if (existing != null) null else Document(docId,
             LocalDateTime.now().format(DateTimeFormatter.ofPattern("'Scan' · d MMM yyyy HHmmss")),folder)
         val id = UUID.randomUUID().toString()
-        val file = app.photo(id)
+        val image = PendingPhoto(app.photo(id))
         var committed = false
         try {
             releaseJob?.cancel()
             val ocr = try {
                 withContext(Dispatchers.IO) {
-                    file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it)) }
+                    image.write { check(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it)) }
                     try {
                         if (d.manipuri) OfflineReader.readManipuri(app,bitmap)
                         else OfflineReader.read(app,bitmap,d.language)
@@ -142,6 +142,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
                     if (doc != null) library.insert(doc)
                     else check(library.touch(docId,System.currentTimeMillis()) == 1) { "Document was removed" }
                     library.insert(Page(id,docId,library.nextPosition(docId),d.language.code,text,ocr?.boxes.orEmpty()))
+                    image.publish()
                 }
                 committed = true
             }
@@ -155,13 +156,14 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
             else if (text.isBlank()) message = "Image saved. No text found."
             else if (d.manipuri) message = "No Bengali script found. Check the recognized text."
         } finally {
-            if (!committed) file.delete()
+            if (!committed) image.discard()
         }
     }
 
-    fun rename(doc: Document) = task("Saving") {
+    fun rename(doc: Document, onSaved: () -> Unit) = task("Saving") {
         check(library.rename(doc.copy(modified=System.currentTimeMillis())) == 1) { "Document was removed" }
         folder = doc.folder
+        onSaved()
     }
 
     fun update(page: Page, onSaved: () -> Unit) = task("Saving text") {
@@ -250,9 +252,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            File(app.cacheDir,"exports").listFiles()?.filter {
-                System.currentTimeMillis()-it.lastModified()>86400000
-            }?.forEach { it.deleteRecursively() }
+            cleanTemporaryScans(app.filesDir,app.cacheDir)
         }
     }
 }

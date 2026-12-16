@@ -19,6 +19,15 @@ private fun ramp(samples: ByteArray, i: Int, stride: Int): Boolean {
     val span = abs(e-a)
     if (span !in 14..119 || minOf(a,e) < 60) return false
     if (maxOf(abs(a-b),abs(b-c),abs(c-d),abs(d-e)) > span/2+1) return false
+    // A blurred stroke has a short ramp too. Require a continuing slope
+    // beyond the central samples, away from the two sides of a pen stroke.
+    val before = samples[i-7*stride].toInt() and 255
+    val after = samples[i+7*stride].toInt() and 255
+    if ((a-before)*(e-a) < 0 || (after-e)*(e-a) < 0) return false
+    // On low-contrast edges require more support outside the stroke.
+    // Strong shadows may reach their trough just beyond the inner window.
+    val extension = abs(after-before)-span
+    if (extension * (if (span < 60) 3 else 9) < span) return false
     val tolerance = 3 + span/6
     return abs(b-a-(e-a)/4) <= tolerance && abs(d-e-(a-e)/4) <= tolerance &&
         abs(c-(a+e)/2) <= tolerance && minOf(b,c,d) >= minOf(a,e)-2
@@ -56,6 +65,8 @@ private fun protectRows(w: Int, h: Int, surface: ByteArray, light: ByteArray, bo
         val start = top
         top = -1
         if (y-start !in 8..h/8) continue
+        // A horizontal fold keeps changing brightness past both edges.
+        if (median[start-7]-median[start-3] > 8 && median[y+7]-median[y+3] > 8) continue
         val outside = (median[start-3]+median[y+3])/2
         val inside = (median[start+3]+median[y-3])/2
         if (inside < outside*.55 || outside-inside < 14 ||
@@ -111,41 +122,80 @@ internal fun refineFoldLighting(page: Mat, paper: Mat, tint: DoubleArray, boost:
         val h = gray.rows()
         val n = w*h
         val pixels = ByteArray(n)
-        val light = ByteArray(n)
-        val mask = ByteArray(n)
         val rgb = if (color) ByteArray(3*n).also { thumb.get(0,0,it) } else null
+        thumb.release()
         gray.get(0,0,pixels)
+        val light = ByteArray(n)
         Imgproc.resize(paper,field,gray.size())
         field.get(0,0,light)
+        field.release()
+        val mask = ByteArray(n)
+        val across = ByteArray(n)
         var slopes = 0
-        for (y in 4 until h-4) for (x in 4 until w-4) {
+        for (y in 7 until h-7) for (x in 7 until w-7) {
             val i = y*w+x
             val white = light[i].toInt() and 255
             val value = pixels[i].toInt() and 255
             if (value < white*.48 || white-value < 4) continue
-            if (!ramp(pixels,i,1) && !ramp(pixels,i,w)) continue
+            val horizontal = ramp(pixels,i,1)
+            val vertical = ramp(pixels,i,w)
+            if (!horizontal && !vertical) continue
             if (chroma(rgb,i)>14) continue
-            mask[i] = -1
+            if (horizontal) mask[i] = -1
+            if (vertical) across[i] = -1
             slopes++
         }
         if (slopes < 32) return
         // Require spatial agreement. Allow the two slopes to cover the
         // trough between them and small interruptions where text crosses it.
         evidence.create(h,w,CvType.CV_8U)
-        evidence.put(0,0,mask)
-        Imgproc.blur(evidence,evidence,Size(11.0,11.0))
-        Imgproc.threshold(evidence,evidence,43.0,255.0,Imgproc.THRESH_BINARY)
-        if (Core.countNonZero(evidence) < 64) return
-        Imgproc.dilate(evidence,evidence,kernel,Point(-1.0,-1.0),3)
-        Imgproc.GaussianBlur(evidence,evidence,Size(9.0,9.0),2.0)
-        evidence.get(0,0,mask)
+        fun support(flags: ByteArray): Boolean {
+            evidence.put(0,0,flags)
+            Imgproc.blur(evidence,evidence,Size(11.0,11.0))
+            Imgproc.threshold(evidence,evidence,33.0,255.0,Imgproc.THRESH_BINARY)
+            if (Core.countNonZero(evidence) < 64) {
+                flags.fill(0)
+                return false
+            }
+            Imgproc.dilate(evidence,evidence,kernel,Point(-1.0,-1.0),4)
+            Imgproc.GaussianBlur(evidence,evidence,Size(9.0,9.0),2.0)
+            evidence.get(0,0,flags)
+            return true
+        }
+        val alongY = support(mask)
+        val alongX = support(across)
+        if (!alongX && !alongY) return
+        evidence.release()
 
-        // Closing bridges small ink strokes. Never use a dark or strongly
-        // colored patch as the new white point. Limit gain in deep shadows.
-        Imgproc.morphologyEx(gray,fine,Imgproc.MORPH_CLOSE,kernel)
-        Imgproc.GaussianBlur(fine,fine,Size(3.0,3.0),.75)
-        val envelope = ByteArray(n)
-        fine.get(0,0,envelope)
+        // The illumination is more uniform along the fold than across it.
+        // Close parallel to its direction to bridge ink crossing the fold.
+        val envelope = pixels
+        fun bridge(width: Double, height: Double, into: ByteArray) {
+            val line = Imgproc.getStructuringElement(Imgproc.MORPH_RECT,Size(width,height))
+            try { Imgproc.morphologyEx(gray,fine,Imgproc.MORPH_CLOSE,line) }
+            finally { line.release() }
+            Imgproc.GaussianBlur(fine,fine,Size(3.0,3.0),.75)
+            fine.get(0,0,into)
+        }
+        bridge(5.0,5.0,envelope)
+        // A longer closing can also brighten the trough of a diagonal
+        // crease. Use it only for a substantial dip on one axis alone.
+        val other = ByteArray(n)
+        fun protectInk(along: ByteArray, acrossFold: ByteArray, width: Double, height: Double) {
+            bridge(width,height,other)
+            for (i in mask.indices) {
+                if (along[i].toInt()==0 || acrossFold[i].toInt()!=0) continue
+                val rise = (other[i].toInt() and 255)-(envelope[i].toInt() and 255)
+                if (rise > 12) envelope[i] = other[i]
+            }
+        }
+        if (alongY) protectInk(mask,across,5.0,21.0)
+        if (alongX) {
+            protectInk(across,mask,21.0,5.0)
+            for (i in mask.indices) {
+                if ((across[i].toInt() and 255) > (mask[i].toInt() and 255)) mask[i] = across[i]
+            }
+        }
         protectRows(w,h,envelope,light,boost)
         for (i in mask.indices) {
             val confidence = mask[i].toInt() and 255

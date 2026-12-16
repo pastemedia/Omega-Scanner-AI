@@ -5,7 +5,8 @@ import org.opencv.imgproc.Imgproc
 import kotlin.math.*
 
 /** Infer a common text baseline from dark strokes. Search a small thumbnail only. */
-internal fun skewDegrees(input: Mat): Double {
+@JvmOverloads
+internal fun skewDegrees(input: Mat, guardLayout: Boolean = true): Double {
     if (min(input.width(), input.height()) < 55) return 0.0
     val scale = min(1.0, 960.0 / max(input.width(), input.height()))
     val reduced = Mat()
@@ -33,7 +34,9 @@ internal fun skewDegrees(input: Mat): Double {
             xs[n] = i % width - width / 2
             ys[n++] = i / width
         }
-        return textSlope(xs, ys, mask.height(), width)
+        val angle = textSlope(xs, ys, mask.height(), width)
+        if (angle != 0.0 && guardLayout && !supportsText(pixels,width,mask.height(),nonlinear=false)) return 0.0
+        return angle
     } finally {
         reduced.release()
         gray.release()
@@ -81,8 +84,9 @@ internal fun textSlope(xs: IntArray, ys: IntArray, height: Int, width: Int): Dou
 }
 
 /** Returns a new expanded image when a correction is justified. Caller owns both Mats. */
-internal fun straighten(image: Mat): Mat? {
-    val angle = skewDegrees(image)
+@JvmOverloads
+internal fun straighten(image: Mat, guardLayout: Boolean = true): Mat? {
+    val angle = skewDegrees(image,guardLayout)
     if (angle == 0.0) return null
     val w = image.cols()
     val h = image.rows()

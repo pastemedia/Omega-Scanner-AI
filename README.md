@@ -1,4 +1,4 @@
-# ScanAI 0.9 • Android preview
+# ScanAI 0.9.1 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
@@ -6,13 +6,20 @@
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
 
-## Automatic wrinkle correction in 0.9
+## Review and scan quality in 0.9.1
+
+- On the review screen, tap **Zoom** to magnify the center or double-tap the area you want to read. Pinch to zoom up to 6× and drag to pan. Toggle **Smooth wrinkles** to compare the same area. Tap **Fit** to see the whole page. Zoom changes only the view.
+- Smart protects gray rules that cross fold shadows. It also checks for straight table lines, separate columns and decorative patterns before bending the page. This can leave some shadow or curvature on difficult forms.
+- On short landscape screens the controls move beside the page and scroll when needed. Rotating the phone keeps your Auto capture choice. A failed rename leaves the dialog open with your edits.
+- ScanAI keeps new images in private temporary files during recognition. It checks for abandoned temporary files older than 24 hours on launch. Your existing scans and corrections stay as saved.
+
+## Automatic wrinkle correction
 
 1. Capture or import an upright page. Leave **Smart** and **Smooth wrinkles** on. Tap **Preview page**.
 2. The app reduces narrow fold shadows and straightens text when several lines follow the same bend. Toggle **Smooth wrinkles** on the review screen to compare the same crop with the previous Smart processing. Choose **Original** for a faithful view of the paper and ink.
 3. Inspect faint print, gray rows and stamps before saving. The selected preview becomes the scan used for text recognition and PDF export. Each new page starts with wrinkle correction on. Existing scans stay unchanged.
 
-All correction runs offline. On synthetic pages, average fold darkness fell from 54.15 to 0.98 out of 255, and text-line deviation fell from 5.60 to 0.45 pixels. See [tests and limits](TESTING.md). Deep creases may remain visible, and covered print cannot be recovered. For best results, flatten severe folds and use soft, even light.
+All correction runs offline. On the same synthetic pages, average fold darkness measured 54.15 out of 255 in 0.8, 0.98 in 0.9 and 1.74 in 0.9.1. Text-line deviation fell from 5.60 pixels in 0.8 to 0.45 in both later builds. See [tests and limits](TESTING.md). Deep creases may remain visible, and covered print cannot be recovered. For best results, flatten severe folds and use soft, even light.
 
 ## Automatic perspective correction in 0.8
 
@@ -45,14 +52,14 @@ Use **Smart** for scanned pages, especially when one side is darker. Check the *
 
 ## Included from 0.4.1
 
-- The 0.9 ARM64 download is 31.1 MB and the universal download is 69.2 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
+- The 0.9.1 ARM64 download is 31.1 MB and the universal download is 69.2 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
 - The library loads document summaries. Text search runs in the background. Review drafts survive rotation, and a failed save keeps your edits open. Save your work before closing the app.
 - Auto capture uses the visible preview area and waits for a fresh, stable outline after focusing, changing the torch or resuming the camera.
 - Long PDF exports use temporary private storage to reduce memory use. Leave enough free space for the PDF and temporary copies. Bengali and Mayek vowel signs are preserved in exported filenames.
 
 ## Install
 
-1. Choose **ScanAI-0.9-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.9-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
+1. Choose **ScanAI-0.9.1-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.9.1-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
 2. Open the APK in Files. If Android requests permission, allow this installer to install unknown apps. You can turn that permission off immediately after installing.
 3. If you installed the original ScanAI preview, choose **Update**. Both APKs share its app ID and signing certificate. Keep the installed app and its data. If Android refuses the update, try the universal APK or export your documents before considering a reinstall.
 4. Start ScanAI in airplane mode. Choose **New scan** and allow camera access, or choose **Import** to select an image already on your phone.

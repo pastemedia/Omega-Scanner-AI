@@ -150,7 +150,7 @@ internal fun process(image: Bitmap, corners: List<Corner>, filter: Filter,
     val corrected = if (filter == Filter.SMART && dst.channels() != 4) {
         // The curved baseline includes any global tilt. Resample only once.
         val flat = if (smoothWrinkles) flattenText(dst) else null
-        flat ?: straighten(dst)
+        flat ?: straighten(dst,guardLayout=smoothWrinkles)
     } else null
     val output = corrected?.also { mats.add(it); dst.release() } ?: dst
     Bitmap.createBitmap(output.cols(),output.rows(),Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(output,it) }

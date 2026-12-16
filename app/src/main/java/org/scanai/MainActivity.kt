@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -127,7 +128,13 @@ fun SavedImage(page: Page, modifier: Modifier, size: Int = 220) =
     SavedImage(page.id, page.position, modifier, size)
 
 @Composable
-private fun SavedImage(id: String, position: Int, modifier: Modifier, size: Int = 220) {
+internal fun ZoomPage(page: Page, modifier: Modifier) {
+    val zoom = remember(page.id) { PageZoom() }
+    SavedImage(page.id,page.position,modifier,1600,zoom)
+}
+
+@Composable
+private fun SavedImage(id: String, position: Int, modifier: Modifier, size: Int = 220, zoom: PageZoom? = null) {
     val context = LocalContext.current
     var bitmap by remember(id,size) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(id,size) {
@@ -136,15 +143,19 @@ private fun SavedImage(id: String, position: Int, modifier: Modifier, size: Int 
         }
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center) {
-        bitmap?.let { Image(it,"Page ${position+1}",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
+        bitmap?.let {
+            val description = "Page ${position+1}"
+            if (zoom == null) Image(it,description,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else InspectImage(it,description,zoom,Modifier.fillMaxSize())
+        }
     }
 }
 
 @Composable
 fun ScanButtons(label: String, camera: ()->Unit, pick: ()->Unit) {
     Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(onClick=pick,modifier=Modifier.height(54.dp)) { Text("Import") }
-        Button(onClick=camera,modifier=Modifier.weight(1f).height(54.dp)) {
+        OutlinedButton(onClick=pick,modifier=Modifier.heightIn(min=54.dp)) { Text("Import") }
+        Button(onClick=camera,modifier=Modifier.weight(1f).heightIn(min=54.dp)) {
             Icon(Icons.Default.Add,null)
             Text(label,Modifier.padding(start=6.dp),fontWeight=FontWeight.Bold)
         }
@@ -199,8 +210,9 @@ private fun LibraryScreen(vm: ScannerModel,camera: ()->Unit,pick: ()->Unit) {
             (term.isEmpty() || it.doc.title.contains(term,true) || it.doc.folder.contains(term,true) ||
                 hits?.contains(it.doc.id) == true) }
     }
+    val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(20.dp),verticalAlignment=Alignment.CenterVertically) {
+        if (!keyboardOpen) Row(Modifier.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo),null,Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)))
             Text("ScanAI",Modifier.padding(start=10.dp),fontSize=26.sp,fontWeight=FontWeight.Bold)
             Spacer(Modifier.weight(1f))
@@ -213,7 +225,11 @@ private fun LibraryScreen(vm: ScannerModel,camera: ()->Unit,pick: ()->Unit) {
             OutlinedTextField(query,{query=it},Modifier.padding(horizontal=16.dp).fillMaxWidth(),
                 placeholder={Text("Search names and scanned text")},singleLine=true,shape=RoundedCornerShape(18.dp),
                 textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(query)),
-                leadingIcon={Icon(Icons.Default.Search,null)})
+                leadingIcon={Icon(Icons.Default.Search,null)},trailingIcon={
+                    if (query.isNotEmpty()) IconButton(onClick={query=""}) {
+                        Icon(Icons.Default.Close,"Clear search")
+                    }
+                })
             if (folders.isNotEmpty()) LazyRow(Modifier.padding(top=8.dp),contentPadding=PaddingValues(horizontal=16.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(listOf("")+folders) { f ->
@@ -262,6 +278,6 @@ private fun LibraryScreen(vm: ScannerModel,camera: ()->Unit,pick: ()->Unit) {
                 }
             }
         }
-        ScanButtons("New scan",camera,pick)
+        if (!keyboardOpen) ScanButtons("New scan",camera,pick)
     }
 }

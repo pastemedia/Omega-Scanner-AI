@@ -23,6 +23,74 @@ private fun alignment(a: DoubleArray, b: DoubleArray, center: Int, radius: Int):
     return whole + if (gap > 0) .5*(scores[i+1]-scores[i-1])/gap else 0.0
 }
 
+// Staggered cell contents can look curved on a flat form. Two long straight
+// rules through the center contradict a nonlinear remap. Look for small
+// tilts too, allowing one pixel for sampling and rounding.
+internal fun supportsText(mask: ByteArray, w: Int, h: Int, nonlinear: Boolean): Boolean {
+    val center = w/2
+    fun ruled(y: Int, rise: Int): Boolean {
+        for (x in w/6 until w*5/6 step 5) {
+            val row = y+(x-center)*rise/center
+            if (row !in 1 until h-1) return false
+            val p = row*w+x
+            if (mask[p].toInt()==0 && mask[p-w].toInt()==0 && mask[p+w].toInt()==0) return false
+        }
+        return true
+    }
+    var detailed = 0
+    var ruling = -h
+    // On a tilted receipt only a short segment of a text line crosses
+    // each horizontal row. Rotation needs fewer strokes than dewarping.
+    val minRuns = if (nonlinear) w/50 else max(6,w/120)
+    for (y in 2 until h-2) {
+        // Repeated decorative waves can agree on a bend but lack the
+        // many separate strokes that make up a line of print.
+        var runs = 0
+        val start = y*w
+        for (i in start+1 until start+w) {
+            if (mask[i].toInt()!=0 && mask[i-1].toInt()==0) runs++
+            if (runs > minRuns) {
+                detailed++
+                break
+            }
+        }
+        // Straight rules support a rotation, but contradict a bend.
+        if (!nonlinear || mask[start+center].toInt()==0 || y-ruling < w/35) continue
+        if ((-w/12..w/12).any { ruled(y,it) }) {
+            if (ruling >= 0) return false
+            ruling = y
+        }
+    }
+    val minRows = if (nonlinear) h/40 else minOf(h/40,5)
+    if (detailed < minRows) return false
+    // Several independent columns separated by persistent white gutters
+    // can have different baseline heights even on perfectly flat paper.
+    val gutter = max(3,w/180)
+    var gap = 0
+    var start = -1
+    var columns = 0
+    for (x in 0 until w) {
+        var ink = 0
+        for (y in h/8 until h-h/8) {
+            if (mask[y*w+x].toInt()!=0) ink++
+            if (ink > h/200) break
+        }
+        if (ink > h/200) {
+            if (start < 0) start = x
+            gap = 0
+        } else if (start >= 0) {
+            gap++
+            if (gap == gutter) {
+                if (x-start-gap+1 >= w/22) columns++
+                if (columns >= 4) return false
+                start = -1
+            }
+        }
+    }
+    if (start >= 0 && w-start-gap >= w/22) columns++
+    return columns < 4
+}
+
 // Correlate rows of ink in narrow strips without reading the script. Only
 // a broad run of columns agreeing on several repeated lines is usable.
 private fun textCurve(mask: ByteArray, w: Int, h: Int): DoubleArray? {
@@ -152,6 +220,7 @@ private fun textCurve(mask: ByteArray, w: Int, h: Int): DoubleArray? {
         }
         if (peaks < 3 || after < 1.12*max(before,tilted)) return null
     }
+    if (!supportsText(mask,w,h,nonlinear=true)) return null
     for (i in 0 until left) offsets[i] = offsets[left]
     for (i in right+1 until STRIPS) offsets[i] = offsets[right]
     return offsets

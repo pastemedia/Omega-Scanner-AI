@@ -107,38 +107,39 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             IconButton(onClick={panel=Panel.RENAME}) { Icon(Icons.Default.Edit,"Rename and organize") }
             IconButton(onClick={panel=Panel.DELETE}) { Icon(Icons.Default.Delete,"Delete") }
         }
-        ZoomPage(page,Modifier.fillMaxWidth().weight(1f))
-        if (pages.size>1) {
-            val state=rememberLazyListState()
-            LaunchedEffect(index) { state.animateScrollToItem(index) }
-            LazyRow(Modifier.padding(top=10.dp),state=state,contentPadding=PaddingValues(horizontal=16.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                items(pages,key={it.id}) { p ->
-                    val shape=RoundedCornerShape(6.dp)
-                    SavedImage(p,Modifier.size(44.dp,58.dp).clip(shape).clickable {vm.current=p.id}
-                        .then(if (p==page) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,shape) else Modifier))
+        PageLayout(Modifier.fillMaxWidth().weight(1f),page={ area -> ZoomPage(page,area) }) {
+            if (pages.size>1) {
+                val state=rememberLazyListState()
+                LaunchedEffect(index) { state.animateScrollToItem(index) }
+                LazyRow(Modifier.padding(top=10.dp),state=state,contentPadding=PaddingValues(horizontal=16.dp),
+                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    items(pages,key={it.id}) { p ->
+                        val shape=RoundedCornerShape(6.dp)
+                        SavedImage(p,Modifier.size(44.dp,58.dp).clip(shape).clickable {vm.current=p.id}
+                            .then(if (p==page) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,shape) else Modifier))
+                    }
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-            if (pages.size>1) TextButton(enabled=index>0,onClick={vm.move(scan,index,index-1)}) { Text("Move left") }
-            Text("Page ${index+1} of ${pages.size}",Modifier.padding(8.dp))
-            if (pages.size>1) TextButton(enabled=index<pages.lastIndex,onClick={vm.move(scan,index,index+1)}) { Text("Move right") }
-        }
-        if (canConvert) {
-            TextButton(onClick={vm.review.open(page,convert=true)},modifier=Modifier.align(Alignment.CenterHorizontally)) {
-                Text(when {
-                    page.mayekNeedsReview -> "Check Meitei Mayek · source changed"
-                    page.mayek!=null -> "View Meitei Mayek"
-                    else -> "Convert Manipuri to Meitei Mayek"
-                })
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+                if (pages.size>1) TextButton(enabled=index>0,onClick={vm.move(scan,index,index-1)}) { Text("Move left") }
+                Text("Page ${index+1} of ${pages.size}",Modifier.padding(8.dp))
+                if (pages.size>1) TextButton(enabled=index<pages.lastIndex,onClick={vm.move(scan,index,index+1)}) { Text("Move right") }
             }
+            if (canConvert) {
+                TextButton(onClick={vm.review.open(page,convert=true)},modifier=Modifier.align(Alignment.CenterHorizontally)) {
+                    Text(when {
+                        page.mayekNeedsReview -> "Check Meitei Mayek · source changed"
+                        page.mayek!=null -> "View Meitei Mayek"
+                        else -> "Convert Manipuri to Meitei Mayek"
+                    })
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(onClick={vm.review.open(page)},modifier=Modifier.weight(1f)) { Text(if (issues>0) "Review ($issues)" else "Edit text") }
+                FilledTonalButton(onClick={format=Format.PDF; panel=Panel.EXPORT},modifier=Modifier.weight(1f)) { Text("Export") }
+            }
+            ScanButtons("Add page",camera,pick)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(onClick={vm.review.open(page)},modifier=Modifier.weight(1f)) { Text(if (issues>0) "Review ($issues)" else "Edit text") }
-            FilledTonalButton(onClick={format=Format.PDF; panel=Panel.EXPORT},modifier=Modifier.weight(1f)) { Text("Export") }
-        }
-        ScanButtons("Add page",camera,pick)
     }
     vm.review.active?.takeIf { it.page.id == page.id }?.let { session ->
         val closeReview = { vm.review.close(session) }
@@ -150,15 +151,14 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             var title by rememberSaveable { mutableStateOf(doc.title) }
             var folder by rememberSaveable { mutableStateOf(doc.folder) }
             AlertDialog(onDismissRequest=::close,title={Text("Organize scan")},text={
-                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(title,{title=it},label={Text("Name")},singleLine=true,
                         textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(title)))
                     OutlinedTextField(folder,{folder=it},label={Text("Folder (optional)")},singleLine=true,
                         textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(folder)))
                 }
             },confirmButton={ TextButton(enabled=title.isNotBlank(),onClick={
-                vm.rename(doc.copy(title=title.trim(),folder=folder.trim()))
-                close()
+                vm.rename(doc.copy(title=title.trim(),folder=folder.trim()),::close)
             }) { Text("Save") } },dismissButton={ TextButton(onClick=::close) { Text("Cancel") } })
         }
         Panel.DELETE -> AlertDialog(onDismissRequest=::close,title={Text("Delete from this device?")},

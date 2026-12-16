@@ -1,3 +1,69 @@
+# ScanAI 0.9.1 audit
+
+The focus of this preview is protecting print on wrinkled pages and making it easier to inspect the result before saving. All changes run offline. The six OCR models and the camera geometry network are unchanged. The image measurements below come from synthetic pages processed on desktop with the app’s Kotlin code and OpenCV 4.10. The Android build uses OpenCV 4.12. These fixtures helped guide development and do not estimate accuracy on real camera captures.
+
+## Corrections and remaining limits
+
+### Tables and tilt
+
+ScanAI now looks for long straight rules, repeating printed strokes and persistent gaps between independent columns before changing the shape of the page. It can still rotate a tilted page even when the lines are straight. A regression check covers short tilted lines with wide margins, where too strict a stroke count prevented rotation in an intermediate build.
+
+| Flat page layout | Cases | False bends in 0.9 | False bends in 0.9.1 |
+|---|---:|---:|---:|
+| Ruled tables | 45 | 14 | 0 |
+| Tilted ruled tables | 135 | 27 | 0 |
+| Unruled tables | 45 | 13 | 0 |
+| Decorative waves | 20 | 13 | 0 |
+| Total | 245 | 67 | 0 |
+
+The count measures nonlinear changes after Smart lighting. Testing just the curvature stage on the raw drawings gave 65 false bends in 0.9 and zero in 0.9.1. Whole-page rotation is separate. All 135 tilted tables in 0.9.1 had the intended angle to within 0.1°. Of the 110 upright examples, two unruled tables and three decorative patterns still rotated unnecessarily. This can happen when the spacing of cells or the pattern resembles tilted text.
+
+The new check is deliberately conservative. In a separate test of the curvature stage on intentionally bent tables, it attempted correction on 11 of 12 ruled examples but only one of nine unruled examples. If a page has several columns with different baselines, the app may leave the bend alone.
+
+### Ink and folds
+
+The 0.9 filter could wash out a pale line running across a crease. The new lighting estimate checks how a slope continues beyond its center and looks along a likely crease to distinguish crossing ink from paper. A 6-pixel gray rule across a simulated fold previously turned white at the crossing. Its center is now gray at 179 out of 255. The Android regression test also checks a softened 10-pixel rule on flat and folded pages in both orientations.
+
+| Repeated synthetic test | 0.8 | 0.9 | 0.9.1 |
+|---|---:|---:|---:|
+| Mean darkness of blank paper inside folds, 24 cases | 54.15 | 0.98 | 1.74 |
+| Mean per-page 95th percentile of fold darkness | 101.79 | 7.67 | 11.79 |
+| Faint print contrast, 24 cases | 118.41 | 118.43 | 118.41 |
+| Gray row darkness on three folded forms, target 53 | 8.12 | 44.45 | 44.53 |
+| Deviation from straight text, 18 cases | 5.60 px | 0.45 px | 0.45 px |
+
+Zero darkness means white. Preserving more ink can leave a visible crease. In the hardest example, overlapping creases from seed 149183, the mean darkness in the fold rose from 1.72 to 11.10. Heavy blur can still cause ink loss. All 12 flat controls were pixel-identical to 0.9. Turning **Smooth wrinkles** off reproduced 0.8 on all 18 examples from seed 149183. On those 18 pages with correction on, the median desktop CPU time rose from 115 ms per page in 0.9 to 136 ms in 0.9.1. Each image was processed three times and the median was used. This test excludes decoding and writing files. Phone performance will vary.
+
+The perspective checks retained 288 of 288 edge marks with 70 correct automatic crops on 72 simulated photos. Both misses were pale sheets against pale backgrounds. All six negative controls were rejected. The two standalone photo controls remained unchanged.
+
+The separate 64-page desktop OCR test matched the previous totals. English had zero errors in 1,342 characters, Bengali zero in 960 and direct Meitei Mayek five in 20,183. This comparison does not measure recognition on real folded documents.
+
+## Review and storage
+
+- **Zoom** or a double tap magnifies the review. Pinch to adjust the view up to 6× and drag to pan. The view stays in place when comparing wrinkle correction. **Fit** restores the whole page. Magnification has no effect on the saved image.
+- Short landscape windows put the controls beside the page. The library exposes a clear-search button and frees space for results when the keyboard opens. The camera remembers the Auto capture switch across rotation.
+- A failed rename keeps the dialog open. The scanner stores the compressed page in a private temporary file during OCR, then moves it into place as part of saving the database entry. A failed transaction cleans up the new file. A sudden process stop between the move and database commit can still leave an unreferenced private JPEG.
+- Startup cleanup targets recognized temporary capture, import, staging and sharing files older than 24 hours. It does not delete library photos based on age. Export important documents before uninstalling or clearing app data.
+
+## Reproduce the layout check
+
+Compile debug classes for the 0.9 source at commit 26a182a and set OLD_CLASSES to their directory. Use a separate checkout for 0.9.1. Install Pillow and DejaVu Sans, set OPENCV_JAR and OPENCV_NATIVE for matching desktop libraries and run with a JDK and the Gradle Kotlin standard library. Use a fresh layouts directory and the same PNGs for both versions.
+
+```sh
+./gradlew :app:compileDebugKotlin
+python tools/layout_eval.py make layouts
+python tools/layout_eval.py score layouts "$OLD_CLASSES" old-layout.json --smart
+python tools/layout_eval.py score layouts app/build/tmp/kotlin-classes/debug new-layout.json --smart
+```
+
+Omit --smart for a curvature-only check. Use the wrinkle comparison commands in the 0.9 section of TESTING.md with the same three seeds to repeat the lighting and line checks.
+
+## Android verification
+
+All 59 JVM tests and 34 Android tests passed. The signed universal APK launched on an offline Android 9 x86-64 emulator. Its installed APK hash matched the universal download. The Android tests cover gray lines across folds, table geometry, tilted print, all five filters, import scaling, EXIF, database migration, the three printed scripts and searchable PDF export. A separate walkthrough on a pre-final 0.9.1 build used a 320 dp wide emulator. It exercised preview, zoom, switching wrinkle correction while magnified, returning to fit, saving a page with OCR and viewing the saved page in landscape.
+
+Both development-signed APKs have the same signing certificate as 0.9. Both passed checks for packaged OCR model hashes, the camera network parameters, native architectures, 64-bit library alignment and absence of Internet permission. Android lint reported zero errors and two existing warnings covering Room annotation processing and the ARM-only configuration. The ARM64 APK has not been run on a physical phone. Camera capture, shutter behavior across rotation and difficult real sheets still need hardware testing.
+
 # ScanAI 0.9 automatic wrinkle correction
 
 ## What Smart does
