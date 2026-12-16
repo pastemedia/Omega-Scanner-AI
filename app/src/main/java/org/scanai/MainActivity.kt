@@ -113,6 +113,12 @@ private fun App(vm: ScannerModel) {
 }
 
 @Composable
+internal fun documentFont(value: String, mayek: Boolean = false): FontFamily {
+    val hasMayek = mayek || value.any { it in '\uabc0'..'\uabff' || it in '\uaae0'..'\uaaff' }
+    return if (hasMayek) remember { FontFamily(Font(R.font.mayek)) } else FontFamily.Default
+}
+
+@Composable
 fun SavedImage(page: Page, modifier: Modifier, size: Int = 220) {
     val context = LocalContext.current
     val bitmap by produceState<ImageBitmap?>(null,page.id,size) {
@@ -187,13 +193,12 @@ private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pi
         if (scans.isNotEmpty()) {
             OutlinedTextField(query,{query=it},Modifier.padding(horizontal=16.dp).fillMaxWidth(),
                 placeholder={Text("Search names and scanned text")},singleLine=true,shape=RoundedCornerShape(18.dp),
-                textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=if (query.any { it in '\uabc0'..'\uabff' })
-                    remember { FontFamily(Font(R.font.mayek)) } else FontFamily.Default),
+                textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(query)),
                 leadingIcon={Icon(Icons.Default.Search,null)})
             if (folders.isNotEmpty()) LazyRow(Modifier.padding(top=8.dp),contentPadding=PaddingValues(horizontal=16.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(listOf("")+folders) { f ->
-                    FilterChip(vm.folder==f,{vm.folder=f},{ Text(f.ifBlank { "All scans" }) })
+                    FilterChip(vm.folder==f,{vm.folder=f},{ Text(f.ifBlank { "All scans" },fontFamily=documentFont(f)) })
                 }
             }
         }
@@ -212,7 +217,7 @@ private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pi
                         drawLine(Color(0xFF146252),p(.1f,.49f),p(.9f,.49f),4.dp.toPx(),StrokeCap.Round)
                     }
                     Text("Your first scan",Modifier.padding(top=24.dp),fontSize=25.sp,fontWeight=FontWeight.Bold)
-                    Text("Scan or import a printed page to create a searchable PDF. Your files stay on this device.",
+                    Text("Scan or import a page to create a searchable PDF offline. Choose English, Bengali or experimental Meitei Mayek OCR.",
                         Modifier.padding(top=10.dp),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 } else Text("No matching scans")
             }
@@ -224,10 +229,12 @@ private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pi
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                         SavedImage(scan.pages.first(),Modifier.size(58.dp,76.dp).clip(RoundedCornerShape(6.dp)))
                         Column(Modifier.weight(1f).padding(horizontal=14.dp)) {
-                            Text(scan.doc.title,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(scan.doc.title,fontFamily=documentFont(scan.doc.title),
+                                fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Text("${scan.pages.size} page${if (scan.pages.size>1) "s" else ""} · ${DateFormat.getDateInstance().format(Date(scan.doc.modified))}",
                                 fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (scan.doc.folder.isNotBlank()) Text(scan.doc.folder,fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
+                            if (scan.doc.folder.isNotBlank()) Text(scan.doc.folder,fontFamily=documentFont(scan.doc.folder),
+                                fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
                         }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,null)
                     }

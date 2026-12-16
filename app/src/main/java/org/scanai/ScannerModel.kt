@@ -16,7 +16,11 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class Draft(val image: Bitmap, val corners: List<Corner>, val filter: Filter = Filter.SMART,
-                 val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false)
+                 val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false) {
+    init {
+        require(!manipuri || language == Language.BENGALI) { "Conversion requires Bengali-script input" }
+    }
+}
 
 class ScannerModel(val app: Application) : AndroidViewModel(app) {
     private val db = Room.databaseBuilder(app,DatabaseStore::class.java,"library.db").addMigrations(addMayek).build()

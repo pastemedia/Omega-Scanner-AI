@@ -63,7 +63,7 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
         Row(Modifier.fillMaxWidth().padding(6.dp),verticalAlignment=Alignment.CenterVertically) {
             IconButton(onClick={vm.selected=null}) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft,"Library") }
             Text(doc.title,Modifier.weight(1f).clickable { panel=Panel.RENAME },maxLines=1,
-                overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold)
+                overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold,fontFamily=documentFont(doc.title))
             IconButton(onClick={panel=Panel.RENAME}) { Icon(Icons.Default.Edit,"Rename and organize") }
             IconButton(onClick={panel=Panel.DELETE}) { Icon(Icons.Default.Delete,"Delete") }
         }
@@ -106,8 +106,10 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             var folder by rememberSaveable { mutableStateOf(doc.folder) }
             AlertDialog(onDismissRequest=::close,title={Text("Organize scan")},text={
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title,{title=it},label={Text("Name")},singleLine=true)
-                    OutlinedTextField(folder,{folder=it},label={Text("Folder (optional)")},singleLine=true)
+                    OutlinedTextField(title,{title=it},label={Text("Name")},singleLine=true,
+                        textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(title)))
+                    OutlinedTextField(folder,{folder=it},label={Text("Folder (optional)")},singleLine=true,
+                        textStyle=MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(folder)))
                 }
             },confirmButton={ TextButton(enabled=title.isNotBlank(),onClick={
                 vm.rename(doc.copy(title=title.trim(),folder=folder.trim()))
@@ -129,6 +131,9 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
                         RadioButton(format==f,onClick={format=f})
                         Text(f.title)
                     }
+                }
+                if (!format.converted && format!=Format.JPEG && pages.any { it.language == Language.MAYEK.code }) {
+                    Text("Includes text read directly from printed Meitei Mayek. Check the recognition before sharing.")
                 }
                 if (format.converted) {
                     if (stale.isNotEmpty()) {

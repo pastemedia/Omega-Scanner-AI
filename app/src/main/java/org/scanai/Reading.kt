@@ -3,7 +3,7 @@ package org.scanai
 import kotlin.math.min
 
 enum class Language(val code: String, val label: String) {
-    ENGLISH("eng","English"), BENGALI("ben","বাংলা")
+    ENGLISH("eng","English"), BENGALI("ben","বাংলা"), MAYEK("mni","Meitei Mayek")
 }
 
 // Version 0.1 stored only four coordinates per line. Scores are optional so that
@@ -33,6 +33,19 @@ internal fun hasOrphanMark(text: String): Boolean = text.indices.any { i ->
 data class Recognition(val text: String, val boxes: String, val confidence: Int = 0) {
     fun needsRetry() = text.isBlank() || confidence < 78 || text.none { it.isLetterOrDigit() } || hasOrphanMark(text)
 
+    // Small Mayek signs above and below a line can disappear during binarization.
+    // Limit the enlarged bitmap to 4 MP, including when a whole page is imported.
+    internal fun smallPrint(width: Int, height: Int): Boolean {
+        if (width.toLong() * height > 1_000_000) return false
+        val lines = boxes.split(';').mapNotNull(LineBox::decode)
+        return lines.count { it.bottom - it.top < 34 } > lines.size / 2
+    }
+
+    internal fun fromDoubleSize(): Recognition = copy(boxes = boxes.split(';').joinToString(";") {
+        val b = LineBox.decode(it) ?: return@joinToString ""
+        b.copy(left=b.left/2, top=b.top/2, right=(b.right+1)/2, bottom=(b.bottom+1)/2).encode()
+    })
+
     // Confidence alone can reward segmentation that finds just a title. Discount
     // partial reads, and avoid promoting pages made mostly of punctuation.
     fun choose(other: Recognition, language: Language): Recognition {
@@ -47,6 +60,7 @@ data class Recognition(val text: String, val boxes: String, val confidence: Int 
             val correct = read.text.count { it.isLetter() && when (language) {
                 Language.ENGLISH -> it in 'A'..'Z' || it in 'a'..'z'
                 Language.BENGALI -> it in '\u0980'..'\u09ff'
+                Language.MAYEK -> it in '\uabc0'..'\uabff' || it in '\uaae0'..'\uaaff'
             } }
             val mismatch = if (letters<4) 0.0 else 12.0*(letters-correct)/letters
             val noise = read.text.count { it == '\uFFFD' || it == '|' || it == '~' }

@@ -56,19 +56,35 @@ object OfflineReader : Recognizer {
             image.getPixels(pixels,0,image.width,0,y,image.width,1)
         }
 
+    // Auto layout can split short Mayek lines into multiple columns, disrupting reading order.
+    private fun layout(language: Language, alternate: Boolean = false): Int {
+        val singleBlock = if (alternate) language != Language.MAYEK else language == Language.MAYEK
+        return if (singleBlock) TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK else TessBaseAPI.PageSegMode.PSM_AUTO
+    }
+
+    private fun retryRead(tess: TessBaseAPI, image: Bitmap, language: Language,
+                          first: Recognition, alternate: Boolean): Recognition {
+        if (language != Language.MAYEK || !first.smallPrint(image.width,image.height)) {
+            return recognize(tess,image,layout(language,alternate))
+        }
+        val larger = Bitmap.createScaledBitmap(image,image.width*2,image.height*2,true)
+        return try {
+            recognize(tess,larger,layout(language)).fromDoubleSize()
+        } finally { larger.recycle() }
+    }
+
     @Synchronized
     override fun read(context: Context, image: Bitmap, language: Language): Recognition {
         val quick = try {
-            recognize(getEngine(context,language,false), image, TessBaseAPI.PageSegMode.PSM_AUTO)
+            recognize(getEngine(context,language,false), image, layout(language))
         } catch (e: Exception) {
             release()
             return precise(context,image,language)
         }
         if (!retry(quick,image)) return quick
         return try {
-            val layout = if (quick.text.isBlank()) TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK
-                else TessBaseAPI.PageSegMode.PSM_AUTO
-            val second = recognize(getEngine(context,language,true), image, layout)
+            val second = retryRead(getEngine(context,language,true),image,language,quick,
+                alternate = quick.text.isBlank())
             quick.choose(second,language)
         } catch (_: Exception) {
             release()
@@ -79,9 +95,9 @@ object OfflineReader : Recognizer {
     @Synchronized
     fun precise(context: Context, image: Bitmap, language: Language): Recognition {
         val tess = getEngine(context,language,true)
-        val first = recognize(tess,image,TessBaseAPI.PageSegMode.PSM_AUTO)
+        val first = recognize(tess,image,layout(language))
         if (!retry(first,image)) return first
-        return first.choose(recognize(tess,image,TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK),language)
+        return first.choose(retryRead(tess,image,language,first,alternate = true),language)
     }
 
     private fun recognize(tess: TessBaseAPI, image: Bitmap, layout: Int): Recognition {

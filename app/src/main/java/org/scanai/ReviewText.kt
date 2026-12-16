@@ -69,6 +69,7 @@ fun ReviewText(vm: ScannerModel, page: Page, close: ()->Unit) {
     var lang by remember(page) { mutableStateOf(Language.entries.first { it.code==page.language }) }
     val current = if (comparing) result ?: page else page
     val text = if (comparing) resultText else originalText
+    val directMayek = current.language == Language.MAYEK.code
     val flagged = remember(current,text) {
         uncertainLines(text,editedBoxes(current.text,text,current.boxes))
     }
@@ -91,9 +92,9 @@ fun ReviewText(vm: ScannerModel, page: Page, close: ()->Unit) {
                     val showPhoto = maxHeight > 375.dp
                     Column(Modifier.fillMaxSize()) {
                         if (showPhoto) ZoomPage(page,Modifier.fillMaxWidth().weight(.8f))
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        Row(Modifier.fillMaxWidth(),
                             verticalAlignment=Alignment.CenterVertically) {
-                            Languages(lang) { lang=it }
+                            PrintedTextPicker(lang, Modifier.weight(1f)) { selected, _ -> lang=selected }
                             TextButton(onClick={
                                 vm.reread(page,lang) { alternative ->
                                     result=alternative
@@ -103,19 +104,26 @@ fun ReviewText(vm: ScannerModel, page: Page, close: ()->Unit) {
                             }) { Text("Deep OCR") }
                         }
                         if (result!=null) {
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 FilterChip(!comparing,{comparing=false},{ Text("Original") })
                                 FilterChip(comparing,{comparing=true},{ Text("Deep OCR · ${result?.language}") })
                             }
                         }
                         Text(when {
+                            lang.code != current.language ->
+                                "Tap Deep OCR to try the selected script. Save keeps the visible text."
+                            directMayek && flagged.isNotEmpty() ->
+                                "Experimental OCR. Check each line, especially the highlights."
+                            directMayek -> "Experimental Meitei Mayek OCR. Check each line against the scan."
                             flagged.isNotEmpty() -> "Check the highlighted lines against the scan."
                             comparing -> "Compare the two versions. Save keeps the selected text."
                             else -> "Deep OCR uses a larger offline model. It may take longer."
                         },style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(bottom=8.dp))
                         OutlinedTextField(text,{if (comparing) resultText=it else originalText=it},
                             Modifier.fillMaxWidth().weight(1f).padding(bottom=12.dp),
-                            visualTransformation=highlight, placeholder={Text("Type or try Deep OCR")})
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(text,directMayek)),
+                            visualTransformation=highlight, placeholder={Text("Type or tap Deep OCR")})
                     }
                 }
             }

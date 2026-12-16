@@ -1,34 +1,43 @@
-# ScanAI 0.3 • Android preview
+# ScanAI 0.4 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
 **Website** [omegaoffsetprinters.in](https://omegaoffsetprinters.in)
 
-Scan printed English and Bengali pages into searchable PDFs. Recognition runs on the phone using models included in the APK. No sign-in, Google Play Services or network connection is required. This version also converts Manipuri written in Bengali script into editable Meitei Mayek. Direct OCR of pages printed in Meitei Mayek is still unavailable.
+Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
 
 ## Install
 
-1. Choose **ScanAI-0.3-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.3-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
+1. Choose **ScanAI-0.4-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.4-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
 2. Open the APK in Files. If Android requests permission, allow this installer to install unknown apps. You can turn that permission off immediately after installing.
 3. If you installed the original ScanAI preview, choose **Update**. Both APKs share its app ID and signing certificate. Keep the installed app and its data. If Android refuses the update, try the universal APK or export your documents before considering a reinstall.
 4. Start ScanAI in airplane mode. Choose **New scan** and allow camera access, or choose **Import** to select an image already on your phone.
 
+## Read printed Meitei Mayek directly
+
+1. Scan or import a clear, upright page. Fill the frame with one column of modern printed Meitei Mayek. For very small type, capture a closer section of the page. Check the crop, keep **Smart** selected and tap **Preview page**.
+2. Open **Printed text**, select **Meitei Mayek** and tap **Save and read text**. Two custom on-device models recognize the printed characters directly. The app saves the Unicode result as the original page text.
+3. Open **Edit text** or **Review**. Check each line against the image, especially vowel marks, digits and punctuation. Use **Deep OCR** to try the larger model. Compare with **Original**, edit and tap **Save** to keep the visible text. For an existing scan, choose **Meitei Mayek** in the text editor and run **Deep OCR**.
+4. Search the library by a recognized word, or select **Export** and choose **Searchable PDF** or **All text · TXT**. The PDF keeps the image and embeds the recognized text. For a test, import [the printed example](app/src/androidTest/assets/mni.jpg) and search for ꯂꯥꯏꯔꯤꯛ.
+
+The models were trained on generated Noto Sans Meetei Mayek print. Real photographs and other typefaces may give different results. Avoid mixed scripts, handwriting, multi-column layouts and historical characters. The models recognize native digits ꯰–꯹. Check any Western digits manually.
+
 ## Convert a Manipuri page to Meitei Mayek
 
-1. Scan or import a page of **Manipuri written in Bengali script**. Review the crop and tap **Preview page**. Choose **Manipuri** for this workflow. Use **বাংলা** for ordinary Bengali-language documents.
+1. Scan or import a page of **Manipuri written in Bengali script**. Review the crop and tap **Preview page**. Choose **Printed text** and **Manipuri · Bengali script** for this workflow. Use **Bengali · বাংলা** for ordinary Bengali-language documents.
 2. Tap **Save and review Mayek**. The app saves the original page, reads Bengali characters using the larger offline model first, and prepares a draft using MayekScript rules. This changes the script of the same language. It cannot translate Bengali or English into Manipuri.
 3. Check the source and draft together. The two fields appear side by side on wide screens and stacked on phones. Correct the draft directly or tap a spelling suggestion to inspect it. The small dictionary only offers close matches for known words. Suggestions never apply automatically. Use **Copy draft** to paste into another app.
 4. Tap **Save** to keep a separate Mayek copy. **Cancel** keeps the scan and source OCR. For an earlier scan with Bengali characters, open its page and tap **Convert Manipuri to Meitei Mayek**. The library can search both scripts.
 5. To fix OCR errors, edit the original with **Edit text** or **Review**. An existing conversion stays saved. Reopen it, compare with the source and save again before exporting. **Regenerate** replaces the draft with a new conversion after confirmation. **Remove saved copy** keeps the original.
 6. For a converted document select **Export** and choose **Meitei Mayek · PDF** or **Meitei Mayek · TXT**. The PDF preserves the visible scan and places searchable Mayek text behind it. TXT contains the converted Unicode characters directly. Pages without saved conversions keep their original text. The ordinary PDF and TXT options always use the original OCR.
 
-Try searching the sample PDF for ꯃꯅꯤꯄꯨꯔ. The visible word is মণিপুর. The sample uses preset test text to demonstrate the PDF layer. Consult a fluent reader before using conversions for publication.
+For example, the Bengali-script word মণিপুর becomes ꯃꯅꯤꯄꯨꯔ. Consult a fluent reader before using conversions for publication.
 
 ## Scan a document
 
 - Place the page on a contrasting surface. Keep all corners visible. Tap the text to focus. A green outline marks a detected page. Amber indicates a suggested correction to lighting, focus or distance. Auto capture waits for stability. Press **Capture page** to override, or turn off **Auto**.
 - Drag the four corners, rotate if needed, then select **Preview page**. The default **Smart** filter corrects uneven lighting, reduces noise, adjusts contrast and straightens slightly tilted text when it detects a consistent angle. Choose **Original** to keep the colors, **Enhance** for color correction without automatic straightening, **Gray** for grayscale or **B&W** for strong contrast.
-- For regular scans, select **English** or **বাংলা** for the printed text on this page. Tap **Save and read text**. The fast offline engine runs first. The app can retry with a larger bundled model if it detects uncertain or missing text. This can take longer on older phones. Add more pages using **Add page** or **Import** in the document.
+- Open **Printed text** and select **English**, **Bengali · বাংলা** or **Meitei Mayek** for this page. Tap **Save and read text**. The fast offline engine runs first. The app can retry with a larger bundled model if it detects uncertain or missing text. This can take longer on older phones. Add more pages using **Add page** or **Import** in the document.
 - Select a thumbnail to move a page. Use the pencil to name the scan or type a folder name. Reuse the same name to group documents. The library search checks names, folders and recognized text.
 - Tap **Edit text** or **Review**. The number in parentheses counts flagged lines. Pinch to magnify the image. Compare highlighted lines with the page and correct the text. Select text to copy it.
 - For a second opinion, choose the page language and tap **Deep OCR**. Switch between **Original** and **Deep OCR** before tapping **Save** to keep the selected version. **Cancel** leaves the saved scan unchanged. Review all important names and numbers, even if the app shows no warnings.
@@ -51,11 +60,11 @@ Use JDK 17, Android SDK 35 and Build Tools 34.0.0. Open this folder as a Gradle 
 ./gradlew assemblePreview -Parm64Only
 ```
 
-The preview APK is generated under app/build/outputs/apk/preview/. The second command requires an attached Android device or running emulator. It tests a synthetic tilted page, five filters, faint and false edges, padded camera buffers, two OCR samples and PDF text extraction. For a manual offline check, install fresh with airplane mode already on, capture a page in each language, reorder the pages, reopen the app, search for a word from each page, then save a local PDF and verify search in a PDF reader. Check camera permission denial and document deletion as well.
+The preview APK is generated under app/build/outputs/apk/preview/. The second command requires an attached Android device or running emulator. It tests a synthetic tilted page, five filters, faint and false edges, padded camera buffers, English, Bengali, direct Meitei Mayek and conversion samples and PDF text extraction. For a manual offline check, install fresh with airplane mode already on, capture a page in each language, reorder the pages, reopen the app, search for a word from each page, then save a local PDF and verify search in a PDF reader. Check camera permission denial and document deletion as well.
 
 ## Verification
 
-The APK signature, version and manifest were checked, along with both pairs of offline models. The preview passed 22 host unit tests. The device test package was compiled. No Android device or hardware-accelerated emulator was available here. Live capture, torch and focus controls, upgrades and first launch in airplane mode still require device checks. See TESTING.md in the source bundle for the desktop OCR comparison.
+See [TESTING.md](TESTING.md) for the model evaluation, training commands and Android test coverage. This preview needs testing with real printed pages before production use.
 
 ## Included assets
 
@@ -63,4 +72,4 @@ The APK signature, version and manifest were checked, along with both pairs of o
 - Noto Sans, Noto Sans Meetei Mayek and Noto Sans Bengali from https://github.com/notofonts/noto-fonts under SIL OFL 1.1.
 - License texts are included under app/src/main/assets. Android dependencies and versions are listed in app/build.gradle.
 - The Bengali-script Manipuri to Meitei Mayek converter is a Kotlin adaptation of [MayekScript](https://github.com/pastemedia/Manipuri-AI/blob/main/training/mayekscript.py) by SB Luwang, Omega Offset Printers. No desktop translation service, Python runtime or remote API is required.
-- The Recognizer interface accepts a bitmap and page language and returns Unicode text with line bounds. Add a Meitei Mayek engine only after verifying redistribution rights and accuracy on real printed pages. The Mayek PDF font is already bundled.
+- The two mni.traineddata files are custom Meitei Mayek LSTM models trained from scratch using [the included trainer](tools/train_mayek.py), 110 example tokens and synthetic syllables. The models use no external OCR weights, online services or user scans.

@@ -3,6 +3,10 @@ package org.scanai
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -10,16 +14,57 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun Languages(lang: Language, change: (Language)->Unit) {
-    Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
-        Text("Text",Modifier.padding(end=6.dp))
-        Language.entries.forEach { l ->
-            FilterChip(lang==l,{ change(l) },{ Text(l.label) })
-        }
+internal fun PrintedTextPicker(
+    lang: Language,
+    modifier: Modifier = Modifier,
+    convertManipuri: Boolean = false,
+    offerConversion: Boolean = false,
+    select: (Language, Boolean) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    val label = if (convertManipuri) "Manipuri · Bengali script" else lang.label
+    OutlinedButton(onClick = { open = true }, modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(if (offerConversion) "Printed text · $label" else label,
+            Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Default.ArrowDropDown, contentDescription = "Choose printed text")
+    }
+    if (open) {
+        AlertDialog(onDismissRequest = { open = false },
+            title = { Text("Printed text") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    @Composable fun option(language: Language, title: String, help: String = "",
+                                           convert: Boolean = false) {
+                        val selected = lang == language && convertManipuri == convert
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, role = Role.RadioButton) {
+                            open = false
+                            select(language, convert)
+                        }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = selected, onClick = null)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(title, style = MaterialTheme.typography.titleSmall)
+                                if (help.isNotEmpty()) Text(help, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    option(Language.ENGLISH, "English")
+                    option(Language.BENGALI, "Bengali · বাংলা")
+                    option(Language.MAYEK, "Meitei Mayek",
+                        "Read printed Meitei Mayek directly. Experimental.")
+                    if (offerConversion) {
+                        option(Language.BENGALI, "Manipuri · Bengali script",
+                            "Read Bengali letters and create a separate Meitei Mayek draft.", convert = true)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("Cancel") } })
     }
 }
 
@@ -78,17 +123,14 @@ fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
                 TextButton(onClick={vm.draft=d.copy(corners=frame)}) { Text("Full page") }
             }
         } else {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Language.entries.forEach { l ->
-                    FilterChip(!d.manipuri && d.language==l,
-                        { vm.draft=d.copy(language=l,manipuri=false) },{ Text(l.label) })
-                }
-                FilterChip(d.manipuri,
-                    { vm.draft=d.copy(language=Language.BENGALI,manipuri=true) },{ Text("Manipuri") })
+            PrintedTextPicker(d.language, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                convertManipuri = d.manipuri, offerConversion = true) { lang, convert ->
+                vm.draft = d.copy(language = lang, manipuri = convert)
             }
             if (d.manipuri) Text("Bengali script → Meitei Mayek draft",
                 style=MaterialTheme.typography.bodySmall)
+            else if (d.language == Language.MAYEK) Text("Experimental OCR · check each line",
+                style = MaterialTheme.typography.bodySmall)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             Filter.entries.forEach { f ->

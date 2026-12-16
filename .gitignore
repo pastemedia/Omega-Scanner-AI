@@ -8,3 +8,4 @@ local.properties
 shared/
 scratch/
 library-files/
+__pycache__/

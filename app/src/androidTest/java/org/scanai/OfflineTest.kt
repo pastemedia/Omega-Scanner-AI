@@ -36,26 +36,39 @@ class OfflineTest {
     @Test fun readAndExport() {
         val pages=mutableListOf<Page>()
         try {
+            val words = mapOf(Language.ENGLISH to "scanning", Language.BENGALI to "বাংলা",
+                Language.MAYEK to "ꯂꯥꯏꯔꯤꯛ")
             for (lang in Language.entries) {
                 val image=instrumentation.context.assets.open("${lang.code}.jpg").use { BitmapFactory.decodeStream(it) }
-                val result=OfflineReader.read(app,image,lang)
-                assertTrue(result.text.contains(if (lang==Language.ENGLISH) "scanning" else "বাংলা"))
-                assertTrue(result.boxes.isNotBlank())
-                assertTrue(result.boxes.split(';').all { LineBox.decode(it)?.confidence != null })
-                val deep = OfflineReader.precise(app,image,lang)
-                assertTrue(deep.text.contains(if (lang==Language.ENGLISH) "scanning" else "বাংলা"))
-                val page=Page(UUID.randomUUID().toString(),"test",pages.size,lang.code,result.text,result.boxes)
-                pages.add(page)
-                app.photo(page.id).outputStream().use { image.compress(Bitmap.CompressFormat.JPEG,94,it) }
+                try {
+                    val result=OfflineReader.read(app,image,lang)
+                    assertTrue(result.text, result.text.contains(words.getValue(lang)))
+                    assertTrue(result.boxes.isNotBlank())
+                    assertTrue(result.boxes.split(';').all { LineBox.decode(it)?.confidence != null })
+                    val deep = OfflineReader.precise(app,image,lang)
+                    assertTrue(deep.text, deep.text.contains(words.getValue(lang)))
+                    if (lang == Language.MAYEK) {
+                        assertFalse(MayekScript.hasSource(result.text))
+                        assertEquals(4,result.text.lines().size)
+                    }
+                    val page=Page(UUID.randomUUID().toString(),"test",pages.size,lang.code,result.text,result.boxes)
+                    pages.add(page)
+                    app.photo(page.id).outputStream().use { image.compress(Bitmap.CompressFormat.JPEG,94,it) }
+                } finally { image.recycle() }
             }
             val scan=Scan(Document("test","Test"),pages)
             val data=ByteArrayOutputStream()
             export(app,scan,pages.first(),Format.PDF,data)
             PDDocument.load(data.toByteArray()).use { pdf ->
-                assertEquals(2,pdf.numberOfPages)
+                assertEquals(words.size,pdf.numberOfPages)
                 val text=PDFTextStripper().getText(pdf)
-                assertTrue(text.contains("scanning"))
-                assertTrue(text.contains("বাংলা"))
+                for (word in words.values) assertTrue(text, text.contains(word))
+            }
+            val txt=ByteArrayOutputStream()
+            export(app,scan,pages.first(),Format.TEXT,txt)
+            for (word in words.values) {
+                assertTrue(scan.matches(word))
+                assertTrue(txt.toString("UTF-8").contains(word))
             }
         } finally {
             OfflineReader.release()
