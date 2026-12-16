@@ -6,15 +6,18 @@ import org.opencv.core.Mat
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
+import org.opencv.photo.Photo
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private data class Exposure(val dark: Int, val light: Int, val noise: Double, val colorful: Boolean)
+private data class Exposure(val dark: Int, val light: Int, val noise: Double, val skipCorrection: Boolean,
+                            val paperColor: DoubleArray)
 
 // Sample native-resolution rows so that reducing the image doesn't hide sensor noise.
 private fun exposure(rgba: Mat): Exposure {
     val brightness = IntArray(256)
     val differences = IntArray(511)
+    val channels = Array(3) { IntArray(256) }
     val row = ByteArray(rgba.cols() * 4)
     var saturated = 0
     var samples = 0
@@ -28,6 +31,9 @@ private fun exposure(rgba: Mat): Exposure {
             val b = row[i+2].toInt() and 255
             val value = (77*r + 150*g + 29*b) shr 8
             brightness[value]++
+            channels[0][r]++
+            channels[1][g]++
+            channels[2][b]++
             if (maxOf(r,g,b) - minOf(r,g,b) > 54) saturated++
             if (i >= 8) differences[abs(value - 2*previous + before)]++
             before = previous
@@ -43,10 +49,126 @@ private fun exposure(rgba: Mat): Exposure {
         }
         return 0
     }
-    // A second difference removes slow illumination gradients. Its median absolute
-    // value for independent Gaussian noise is approximately 1.65 times sigma.
-    return Exposure(percentile(brightness, .02), percentile(brightness, .93),
-        percentile(differences, .5) / 1.65, saturated > samples * .35)
+    // Independent channel percentiles estimate the tint of the brightest paper.
+    val white = DoubleArray(3) { percentile(channels[it], .93).toDouble() }
+    val luma = (.299*white[0] + .587*white[1] + .114*white[2]).coerceAtLeast(1.0)
+    val vivid = white.max() - white.min() > .30*luma
+    val light = percentile(brightness, .93)
+    val mostlyDark = percentile(brightness, .50) < light * .58
+    // The median absolute second difference is about 1.65 times sigma for
+    // independent Gaussian noise. Gradual shadows have little influence on it.
+    val noise = percentile(differences, .5) / 1.65
+    val mixedColors = saturated > samples * .35 && white.max()-white.min() < 35
+    return Exposure(percentile(brightness, .02), light, noise, mostlyDark || vivid || mixedColors,
+        DoubleArray(3) { (white[it]/luma).coerceIn(.78,1.2) })
+}
+
+/**
+ * Infer illumination from unprinted paper. A stamp, a highlighter stroke or a
+ * photograph must not serve as its own white point. Work on a thumbnail and
+ * interpolate missing illumination only, never the original document pixels.
+ */
+private fun paperMap(small: Mat, light: Mat, scene: Exposure, boost: Mat): Boolean {
+    val w = small.cols()
+    val h = small.rows()
+    val rgb = ByteArray(w*h*4)
+    val white = ByteArray(w*h)
+    small.get(0,0,rgb)
+    light.get(0,0,white)
+    val cell = 9
+    val cols = (w+cell-1)/cell
+    val rows = (h+cell-1)/cell
+    val weights = IntArray(cols*rows)
+    val values = IntArray(cols*rows)
+    val neutral = DoubleArray(3) { 1.0 / scene.paperColor[it] }
+    val pale = ByteArray(w*h)
+    var paper = 0
+    for (i in white.indices) {
+        val r = (rgb[4*i].toInt() and 255)*neutral[0]
+        val g = (rgb[4*i+1].toInt() and 255)*neutral[1]
+        val b = (rgb[4*i+2].toInt() and 255)*neutral[2]
+        val value = white[i].toInt() and 255
+        if (maxOf(r,g,b)-minOf(r,g,b) > 17 || value < scene.light*.38) continue
+        val brightness = .299*r+.587*g+.114*b
+        pale[i] = ((brightness/value - .55)*1400).toInt().coerceIn(0,255).toByte()
+        if (abs(value - brightness) > 14) continue
+        val index = (i/w/cell)*cols + i%w/cell
+        weights[index]++
+        values[index] += value
+        paper++
+    }
+    if (paper < white.size*.24) return false
+
+    // Keep a neighborhood around strong ink, colored stamps and photos on a
+    // gentler curve. Boost only faint strokes surrounded by light paper.
+    boost.create(h,w,CvType.CV_8U)
+    boost.put(0,0,pale)
+    val window = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(9.0,9.0))
+    try {
+        Imgproc.erode(boost,boost,window)
+        Imgproc.GaussianBlur(boost,boost,Size(7.0,7.0),1.25)
+    } finally { window.release() }
+
+    val field = Mat(rows,cols,CvType.CV_8U)
+    val mask = Mat(rows,cols,CvType.CV_8U)
+    val estimate = Mat()
+    try {
+        val missing = ByteArray(values.size) { if (weights[it]<6) -1 else 0 }
+        field.put(0,0,ByteArray(values.size) { (values[it]/weights[it].coerceAtLeast(1)).toByte() })
+        mask.put(0,0,missing)
+        if (missing.any { it.toInt()!=0 } && missing.any { it.toInt()==0 }) {
+            Photo.inpaint(field,mask,estimate,2.0,Photo.INPAINT_NS)
+        } else field.copyTo(estimate)
+        Imgproc.resize(estimate,estimate,small.size(),0.0,0.0,Imgproc.INTER_LINEAR)
+        val smooth = ByteArray(w*h)
+        estimate.get(0,0,smooth)
+        for (i in white.indices) {
+            val direct = white[i].toInt() and 255
+            val nearby = smooth[i].toInt() and 255
+            // Only substitute where the local estimate came from printed content.
+            if (nearby > 0 && (missing[(i/w/cell)*cols + i%w/cell].toInt()!=0 ||
+                    abs(nearby-direct) > 22)) white[i] = smooth[i]
+        }
+        light.put(0,0,white)
+        Imgproc.GaussianBlur(light,light,Size(5.0,5.0),1.0)
+        return true
+    } finally {
+        field.release()
+        mask.release()
+        estimate.release()
+    }
+}
+
+// Apply the extra contrast as a luminance change, in strips to keep memory
+// bounded even for a high-resolution page. The boost mask is single-channel.
+private fun liftFaintInk(rgb: Mat, boost: Mat, curve: Mat) {
+    val shade = Mat()
+    val delta = Mat()
+    try {
+        curve.put(0,0,ByteArray(256) { i ->
+            val v = i / 255.0
+            (255 * 2.55 * v*v*v*(1-v)).roundToInt().toByte()
+        })
+        Imgproc.resize(boost,boost,rgb.size())
+        for (y in 0 until rgb.rows() step 128) {
+            val end = minOf(y+128,rgb.rows())
+            val band = rgb.rowRange(y,end)
+            val mask = boost.rowRange(y,end)
+            try {
+                Imgproc.cvtColor(band,shade,Imgproc.COLOR_RGB2GRAY)
+                Core.LUT(shade,curve,shade)
+                Core.multiply(shade,mask,shade,1.0/255)
+                Imgproc.cvtColor(shade,delta,Imgproc.COLOR_GRAY2RGB)
+                Core.subtract(band,delta,band)
+            } finally {
+                band.release()
+                mask.release()
+            }
+        }
+    } finally {
+        shade.release()
+        delta.release()
+    }
 }
 
 /** Consume the rectified RGBA page. Caller owns both Mats and the result aliases one. */
@@ -55,20 +177,25 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
     val scene = exposure(page)
     val smart = filter == Filter.SMART
     // A dense photograph has no reliable paper reference. Keep its colors unchanged.
-    if (smart && (scene.colorful || scene.light < 65)) return page
+    if (smart && (scene.skipCorrection || scene.light < 65)) return page
     val color = smart || filter == Filter.COLOR
     val paper = Mat()
-    val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(13.0, 13.0))
+    val thumb = Mat()
+    val boost = Mat()
+    val closeSize = if (smart) 9.0 else 13.0
+    val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(closeSize,closeSize))
     val curve = Mat(1, 256, CvType.CV_8U)
     try {
         // Closing fills gaps in the paper caused by ink. Work on a small, single-channel
         // image and apply the same illumination correction to every color channel.
         val factor = minOf(.25, 448.0 / maxOf(page.cols(), page.rows()))
         val small = Size(maxOf(1.0, page.cols()*factor), maxOf(1.0, page.rows()*factor))
-        Imgproc.resize(page, paper, small, 0.0, 0.0, Imgproc.INTER_AREA)
-        Imgproc.cvtColor(paper, paper, Imgproc.COLOR_RGBA2GRAY)
+        Imgproc.resize(page, thumb, small, 0.0, 0.0, Imgproc.INTER_AREA)
+        Imgproc.cvtColor(thumb, paper, Imgproc.COLOR_RGBA2GRAY)
         Imgproc.morphologyEx(paper, paper, Imgproc.MORPH_CLOSE, kernel)
         Imgproc.GaussianBlur(paper, paper, Size(7.0, 7.0), 1.5)
+        if (smart && !paperMap(thumb,paper,scene,boost)) return page
+        thumb.release()
         // Limit amplification on large patches of dark ink and in deep shadows.
         Core.max(paper, Scalar.all(maxOf(72.0, scene.light * .39)), paper)
         // In-place cvtColor first clones the entire RGBA input. Convert directly into
@@ -80,28 +207,36 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
             Imgproc.GaussianBlur(dst, dst, Size(3.0, 3.0), sigma)
         }
         if (color) Imgproc.cvtColor(paper, paper, Imgproc.COLOR_GRAY2RGB)
+        if (smart) Core.multiply(paper, Scalar(scene.paperColor),paper)
         Imgproc.resize(paper, paper, dst.size())
         Core.divide(dst, paper, dst, 254.0)
+        paper.release()
+        if (smart && scene.noise < 1.5 && maxOf(dst.cols(),dst.rows()) > 2000) {
+            Imgproc.GaussianBlur(dst,paper,Size(3.0,3.0),.85)
+            Core.addWeighted(dst,1.14,paper,-.14,0.0,dst)
+        }
 
         if (filter == Filter.INK) {
             val window = (minOf(dst.cols(), dst.rows()) / 28).coerceIn(21, 81) or 1
             Imgproc.adaptiveThreshold(dst, dst, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C,
                 Imgproc.THRESH_BINARY, window, (8.0 + 1.7 * scene.noise).coerceAtMost(24.0))
         } else {
-            // Expand pale strokes more strongly on faded pages. A curve anchored at
-            // black and white avoids clipping the darker half of the tonal range.
-            val contrast = if (smart) {
-                val spread = scene.light - scene.dark
-                (.20 + (160 - spread).coerceIn(0, 130) / 220.0) / (1 + scene.noise * .055)
-            } else .25
+            // A soft white shoulder suppresses paper grain without clipping
+            // the darker half of the tonal range.
+            val contrast = if (smart) (.12 + (155 - (scene.light-scene.dark)).coerceIn(0,100)/500.0) else .25
+            val ceiling = if (smart) 249.0 - minOf(11.0,scene.noise*3.5) else 255.0
             curve.put(0, 0, ByteArray(256) { i ->
-                (i - contrast * i * (1.0 - i / 255.0)).roundToInt().toByte()
+                val v = minOf(1.0,i/ceiling)
+                (255 * (v - contrast*v*(1-v))).roundToInt().toByte()
             })
             Core.LUT(dst, curve, dst)
+            if (smart) liftFaintInk(dst,boost,curve)
         }
         return dst
     } finally {
+        thumb.release()
         paper.release()
+        boost.release()
         kernel.release()
         curve.release()
     }

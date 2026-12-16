@@ -1,3 +1,60 @@
+# ScanAI 0.6 scan quality and evaluation
+
+## Page boundaries
+
+Both versions ran on the same 18 generated photographs and eight controls. The desktop adapter runs the app's compiled Kotlin photo detector and the preview detector on an independently generated padded luminance buffer. Each of the four corners must be in the correct order and within 3% of the shorter image side, or 36 pixels. The test images are 1,200 × 1,600 pixels or the landscape equivalent.
+
+| Test | 0.5 | 0.6 |
+|---|---:|---:|
+| Still photos within tolerance | 14/18 | 18/18 |
+| Preview frames within tolerance | 14/18 | 18/18 |
+| Correctly rejected controls, both paths | 8/8 | 8/8 |
+| Largest corner error among successful photos | 19.0 px | 4.9 px |
+| Largest corner error among successful preview frames | 18.6 px | 2.1 px |
+
+The previous photo detector missed pale wood and a cluttered desk. Two shadowed pages were outside tolerance. The controls include an empty desk, printed borders, dense text, a blank page, lines and tables. The updated detector fits lines to sample points on each side. Still photos move the crop approximately one detection pixel inward to reduce visible desk fringes. Always check print that comes very close to a page edge. The perspective correction estimates the aspect ratio from both pairs of sides. Exact page dimensions require a known reference.
+
+## Lighting and print
+
+Eight 1,152 × 1,536 variants of one generated test chart simulate warm and cool light, a lighting gradient, a fold, uneven shade, compression, noise and blur. The measurements below use full-frame Smart output. Brightness and local contrast use a 0–255 scale. Background variation is the standard deviation of blank paper brightness. Color cast is the mean difference between the largest and smallest RGB channel values on blank paper. Lower color errors indicate closer agreement with the original chart.
+
+| Mean over eight charts | 0.5 | 0.6 |
+|---|---:|---:|
+| Paper brightness | 249.43 | 254.70 |
+| Paper color cast | 15.75 | 0.07 |
+| Background variation | 2.63 | 1.49 |
+| Dark text contrast | 216.34 | 218.11 |
+| Faded text contrast | 63.96 | 125.13 |
+| Fine rule contrast | 122.42 | 160.73 |
+| Red and blue stamp error ΔE76 | 12.31 | 8.73 |
+| Highlighter error ΔE76 | 9.56 | 8.05 |
+| Embedded photograph error ΔE76 | 19.78 | 12.96 |
+| Single-thread desktop CPU time | 51.5 ms | 63.8 ms |
+
+Both standalone photo controls kept their original pixels in 0.6. Smart can still change photos and paper tints. Use Original when color fidelity matters. CPU time is the mean of per-chart medians of five runs excluding image decoding and encoding. A separate 2,598 × 3,464 desktop test completed the full-frame and perspective paths. The high-resolution path can require substantially more memory.
+
+On the chart's eight-line English block alone, desktop Tesseract PSM 6 made 976 errors in 2,064 characters with 0.5, largely from skipping the four faded lines. With 0.6 it made two errors. This test uses repeated text and a single pass. It measures readability of this specific design. The app also performs layout selection and retries.
+
+The app's Smart and automatic OCR path matched all 2,302 reference characters on 10 English and 10 Bengali generated pages. On the 24 Mayek pages below, the new result was four errors out of 13,570 (20 exact pages), compared with two errors previously (22 exact pages). All six OCR models are unchanged. The image sets were used while tuning the filter. These desktop checks use OpenCV 4.10 and Tesseract 5.5, and cannot predict real camera accuracy, capture speed, memory use or battery life on a phone.
+
+## Reproduce the image checks
+
+Build the debug Kotlin classes with Gradle. Use Python 3.10 or newer, NumPy, Pillow, SciPy, scikit-learn, DejaVu Sans, a JDK compatible with the desktop OpenCV jar and its matching native library. The cleanup generator reads two local scikit-learn sample photographs. The optional OCR measurement uses desktop Tesseract and the bundled English model. Set `OPENCV_JAR` and `OPENCV_NATIVE` to the two OpenCV files. Make the native dependencies available to the loader. Pass `--kotlin` if the Kotlin 2.0.21 standard library is outside the usual Gradle cache. Use new output directories. Reuse the generated inputs across versions and check the fixture hashes in each scores.json.
+
+```sh
+./gradlew testDebugUnitTest
+python tools/crop_eval.py generate /tmp/scanai-photos
+python tools/crop_eval.py score /tmp/scanai-photos app/build/tmp/kotlin-classes/debug /tmp/scanai-crops
+python tools/cleanup_eval.py generate /tmp/scanai-charts
+python tools/cleanup_eval.py score /tmp/scanai-charts app/build/tmp/kotlin-classes/debug /tmp/scanai-clean --repeat 5 --ocr
+```
+
+The separate one-page sample PDF uses the synthetic window-shadow scene, automatic detection, Smart correction, 96-quality JPEG encoding, English OCR and the app's PDF export code on desktop adapters. The PDF kept the 1,006 × 1,452 JPEG. All 202 extracted words matched the 23 source lines after collapsing whitespace. The side-by-side comparison PDF uses the same automatic scans for its right-hand pages and a separate comparison layout.
+
+## Android verification for 0.6
+
+All 45 JVM tests and 16 Android instrumentation tests passed. The Android 9 x86-64 software emulator updated in place from 0.5 to the signed universal 0.6 APK with no network route. The app launched offline. The tests covered broken edges, rejection of a printed grid, warm paper, faint lines, stamps, a dark photo, a 1,700 × 800 JPEG decoded to 1,200 × 565 before rotation, all three OCR languages, searchable PDF export and library upgrades. Lint reported no errors and two warnings for kapt and optional ARM-only packaging. Both signed preview APKs use the same certificate as 0.5, contain the six expected model files with verified SHA-256 digests, and omit the internet permission. The ARM64 APK received package checks only. Test auto capture, crop placement, the drag magnifier, speed and memory pressure on physical phones before a production release.
+
 # ScanAI 0.5 training and evaluation
 
 Both printed Meitei Mayek models were retrained. Recognition remains offline and uses the same alphabet. The supported input is upright, single-column modern print with native digits. Handwriting, historical letters, mixed scripts, Western numerals and unfamiliar typefaces still require manual review. Use **Smart** on photographs. No user documents were used for training.

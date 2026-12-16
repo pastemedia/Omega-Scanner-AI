@@ -74,7 +74,12 @@ fun CameraScreen(model: ScannerModel) {
         scaleType = PreviewView.ScaleType.FIT_CENTER
         setBackgroundColor(AndroidColor.BLACK)
     } }
-    val capture = remember(view) { ImageCapture.Builder().build() }
+    val capture = remember(view) {
+        ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(97)
+            .build()
+    }
     val shutter = remember(view) { AutoShutter() }
     var active by remember(view) { mutableStateOf(true) }
     val main = remember { ContextCompat.getMainExecutor(context) }

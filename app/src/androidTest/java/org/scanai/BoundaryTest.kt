@@ -7,6 +7,31 @@ import org.junit.Test
 import org.opencv.android.OpenCVLoader
 
 class BoundaryTest {
+    @Test fun recoversStraightSidesAndIgnoresPrintedTables() {
+        assertTrue(OpenCVLoader.initLocal())
+        val image = Bitmap.createBitmap(640,480,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawColor(Color.DKGRAY)
+        paint.color = Color.WHITE
+        canvas.drawRoundRect(70f,50f,570f,430f,22f,22f,paint)
+        // Interrupt the middle of one edge without changing the expected page corners.
+        paint.color = Color.DKGRAY
+        canvas.drawRect(50f,170f,88f,230f,paint)
+        val corners = requireNotNull(detect(image))
+        val expected = listOf(Corner(70f,50f),Corner(570f,50f),Corner(570f,430f),Corner(70f,430f))
+        for ((i,point) in corners.withIndex()) {
+            assertEquals(expected[i].x,point.x*639,2f)
+            assertEquals(expected[i].y,point.y*479,2f)
+        }
+        canvas.drawColor(Color.WHITE)
+        paint.strokeWidth = 3f
+        repeat(11) { i -> canvas.drawLine(70f+i*50,50f,70f+i*50,430f,paint) }
+        repeat(20) { i -> canvas.drawLine(70f,50f+i*20,570f,50f+i*20,paint) }
+        assertNull(detect(image))
+        image.recycle()
+    }
+
     @Test fun faintEdgesAndPrintedBlocks() {
         assertTrue(OpenCVLoader.initLocal())
         val image = Bitmap.createBitmap(640,480,Bitmap.Config.ARGB_8888)

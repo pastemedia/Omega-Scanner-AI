@@ -1,11 +1,19 @@
 package org.scanai
 
+import android.app.Application
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -24,6 +32,57 @@ class FileDeviceTest {
             }
             test(image,id)
         } finally { image.delete() }
+    }
+
+    @Test fun importKeepsIntermediateResolutionAndAppliesExifAfterScaling() = withPhoto { image, _ ->
+        // eng.jpg is 1700 × 800. Power-of-two subsampling alone returned only 850 × 400.
+        val scaled = decode(image,1200)
+        val expected = try {
+            assertEquals(1200,scaled.width)
+            assertEquals(565,scaled.height)
+            assertEquals(Bitmap.Config.ARGB_8888,scaled.config)
+            rotate(scaled)
+        } finally { scaled.recycle() }
+        try {
+            ExifInterface(image.path).apply {
+                setAttribute(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_ROTATE_90.toString())
+                saveAttributes()
+            }
+            val rotated = decode(image,1200)
+            try {
+                assertEquals(565,rotated.width)
+                assertEquals(1200,rotated.height)
+                assertTrue(expected.sameAs(rotated))
+            } finally { rotated.recycle() }
+        } finally { expected.recycle() }
+    }
+
+    @Test fun turningEditedPagePreservesIndependentAutomaticCrop() = runBlocking(Dispatchers.Main) {
+        val store = ViewModelStore()
+        val factory = ViewModelProvider.AndroidViewModelFactory(app.applicationContext as Application)
+        val model = ViewModelProvider(store,factory)[ScannerModel::class.java]
+        val image = Bitmap.createBitmap(80,60,Bitmap.Config.ARGB_8888)
+        val automatic = listOf(Corner(.125f,.25f),Corner(.875f,.25f),Corner(.875f,.75f),Corner(.125f,.75f))
+        val manual = listOf(Corner(.25f,.125f)) + frame.drop(1)
+        try {
+            for (detected in listOf(automatic,null)) {
+                val draft = Draft(image,manual,result=image,autoCorners=detected)
+                model.draft = draft
+                model.turn(draft)
+                withTimeout(5000) { while (model.busy != null) delay(10) }
+                val turned = requireNotNull(model.draft)
+                try {
+                    assertEquals(60,turned.image.width)
+                    assertEquals(80,turned.image.height)
+                    assertEquals(rotateCorners(manual),turned.corners)
+                    assertEquals(detected?.let(::rotateCorners),turned.autoCorners)
+                    assertNull(turned.result)
+                } finally { if (turned.image !== image) turned.image.recycle() }
+            }
+        } finally {
+            store.clear()
+            image.recycle()
+        }
     }
 
     @Test fun rotatesImportedJpegUsingExif() = withPhoto { image, _ ->

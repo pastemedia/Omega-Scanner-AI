@@ -16,20 +16,30 @@ enum class Filter(val label: String) {
 }
 
 fun decode(file: File, maxSide: Int = 2400): Bitmap {
+    require(maxSide > 0)
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, options)
-    val side = max(options.outHeight, options.outWidth)
-    require(side > 0) { "Unsupported image" }
+    require(options.outWidth > 0 && options.outHeight > 0) { "Unsupported image" }
     options.inJustDecodeBounds = false
     // Keep wide-gamut photos in OpenCV's supported 4-byte format instead of RGBA_F16.
     options.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
     options.inPreferredConfig = Bitmap.Config.ARGB_8888
-    while (side/options.inSampleSize.coerceAtLeast(1) > maxSide*1.35)
-        options.inSampleSize = options.inSampleSize.coerceAtLeast(1)*2
+    val ratio = pageScale(options.outWidth.toDouble(),options.outHeight.toDouble(),maxSide)
+    // Prefer a modest oversample to losing half the print detail on a 12 MP
+    // camera. Use decoder scaling before EXIF rotation to bound the bitmap.
+    var sample = 1
+    while (ratio * sample < 0.70) sample *= 2
+    options.inSampleSize = sample
+    if (ratio * sample < 1.0) {
+        options.inScaled = true
+        options.inDensity = 10000
+        options.inTargetDensity = (ratio * sample * options.inDensity).roundToInt()
+    }
     val raw = requireNotNull(BitmapFactory.decodeFile(file.path, options))
+    raw.density = Bitmap.DENSITY_NONE
     val orientation = runCatching { ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION,1) }.getOrDefault(1)
     val transform = Matrix().apply {
-        val scale = min(1f,maxSide.toFloat()/max(raw.width,raw.height))
+        val scale = pageScale(raw.width.toDouble(),raw.height.toDouble(),maxSide).toFloat()
         postScale(scale,scale)
         when (orientation) {
             3,4 -> postRotate(180f)
@@ -61,7 +71,22 @@ fun detect(bitmap: Bitmap): List<Corner>? = withMats { mats ->
     val gray = Mat().also { mats.add(it) }
     Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
     rgba.release()
-    pageOutline(gray)
+    val points = pageOutline(gray) ?: return@withMats null
+    // The fitted boundary straddles paper and desk. Sample just inside it on
+    // the still image so the perspective warp doesn't drag in a dark fringe.
+    val inset = points.indices.map { i ->
+        val p = points[i]
+        fun step(q: Corner): Corner {
+            val dx = q.x-p.x
+            val dy = q.y-p.y
+            val k = 1.1f / hypot(dx*gray.cols(),dy*gray.rows())
+            return Corner(dx*k,dy*k)
+        }
+        val a = step(points[(i+1)%4])
+        val b = step(points[(i+3)%4])
+        Corner(p.x+a.x+b.x,p.y+a.y+b.y)
+    }
+    inset.takeIf(::validCrop) ?: points
 }
 
 fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap = withMats { mats ->
@@ -75,13 +100,25 @@ fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap = with
     val warped = if (corners == frame) src else {
         val p = corners.map { Point(it.x.toDouble()*(image.width-1),it.y.toDouble()*(image.height-1)) }
         fun dist(i: Int,j: Int) = hypot(p[i].x-p[j].x,p[i].y-p[j].y)
-        val w = (1+max(dist(0,1),dist(2,3))).coerceIn(2.0,2600.0).roundToInt()
-        val h = (1+max(dist(0,3),dist(1,2))).coerceIn(2.0,2600.0).roundToInt()
+        // A close edge can be much longer than the opposite one. Estimate the
+        // aspect from both pairs and keep the pixel count of the longer edges.
+        val top = 1+dist(0,1)
+        val bottom = 1+dist(2,3)
+        val left = 1+dist(0,3)
+        val right = 1+dist(1,2)
+        val aspect = sqrt(top*bottom/(left*right))
+        val area = max(top,bottom)*max(left,right)
+        val width = sqrt(area*aspect)
+        val height = sqrt(area/aspect)
+        val scale = pageScale(width,height,maxOf(2400,image.width,image.height))
+        val w = (width*scale).roundToInt().coerceAtLeast(2)
+        val h = (height*scale).roundToInt().coerceAtLeast(2)
         val from = MatOfPoint2f(*p.toTypedArray()).also { mats.add(it) }
         val to = MatOfPoint2f(*frame.map { Point(it.x.toDouble()*(w-1),it.y.toDouble()*(h-1)) }.toTypedArray()).also { mats.add(it) }
         val transform = Imgproc.getPerspectiveTransform(from,to).also { mats.add(it) }
         mat().also {
-            Imgproc.warpPerspective(src,it,transform,Size(w.toDouble(),h.toDouble()))
+            Imgproc.warpPerspective(src,it,transform,Size(w.toDouble(),h.toDouble()),
+                Imgproc.INTER_CUBIC,Core.BORDER_REPLICATE)
             src.release()
         }
     }

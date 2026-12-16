@@ -7,6 +7,22 @@ data class Corner(val x: Float, val y: Float) {
 }
 val frame = listOf(Corner(0f,0f), Corner(1f,0f), Corner(1f,1f), Corner(0f,1f))
 
+internal fun rotateCorners(corners: List<Corner>) =
+    List(4) { corners[(it+3)%4].let { p -> Corner(1f-p.y,p.x) } }
+
+internal fun scanLimit(memoryMiB: Int, lowRam: Boolean): Int = when {
+    lowRam || memoryMiB < 192 -> 2400
+    memoryMiB < 256 -> 2880
+    else -> 3508
+}
+
+// Budget both dimensions. A square image needs more memory than an A4 page
+// at the same long edge. Never enlarge an image to hit the target.
+internal fun pageScale(width: Double, height: Double, limit: Int): Double {
+    val budget = minOf(9_000_000.0, limit.toDouble()*limit*.80)
+    return minOf(1.0, limit / maxOf(width,height), sqrt(budget / (width*height)))
+}
+
 fun validCrop(p: List<Corner>): Boolean = p.size == 4 && p.indices.all { i ->
     val a = p[i]
     val b = p[(i+1)%4]

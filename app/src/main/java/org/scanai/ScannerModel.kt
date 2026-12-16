@@ -16,7 +16,8 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class Draft(val image: Bitmap, val corners: List<Corner>, val filter: Filter = Filter.SMART,
-                 val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false) {
+                 val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false,
+                 val autoCorners: List<Corner>? = null) {
     init {
         require(!manipuri || language == Language.BENGALI) { "Conversion requires Bengali-script input" }
     }
@@ -91,17 +92,18 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
 
     private suspend fun open(file: File) {
         draft = withContext(Dispatchers.IO) {
-            val image = decode(file)
-            Draft(image, detect(image) ?: frame, language=language, manipuri=manipuri)
+            val device = app.getSystemService(android.app.ActivityManager::class.java)
+            val side = scanLimit(device.memoryClass,device.isLowRamDevice)
+            val image = decode(file,side)
+            val automatic = detect(image)
+            Draft(image, automatic ?: frame, language=language, manipuri=manipuri, autoCorners=automatic)
         }
     }
 
     fun turn(d: Draft) = task("Rotating") {
         val rotated = withContext(Dispatchers.Default) { rotate(d.image) }
-        draft = d.copy(image=rotated,corners=listOf(3,0,1,2).map {
-            val p = d.corners[it]
-            Corner(1f-p.y,p.x)
-        },result=null)
+        draft = d.copy(image=rotated,corners=rotateCorners(d.corners),
+            autoCorners=d.autoCorners?.let(::rotateCorners),result=null)
     }
 
     fun preview(d: Draft) = task("Preparing page") {
@@ -121,7 +123,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
             releaseJob?.cancel()
             val ocr = try {
                 withContext(Dispatchers.IO) {
-                    file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,94,it)) }
+                    file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it)) }
                     try {
                         if (d.manipuri) OfflineReader.readManipuri(app,bitmap)
                         else OfflineReader.read(app,bitmap,d.language)

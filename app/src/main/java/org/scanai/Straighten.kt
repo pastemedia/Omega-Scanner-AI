@@ -94,7 +94,7 @@ internal fun straighten(image: Mat): Mat? {
     try {
         transform.put(0, 2, transform.get(0, 2)[0] + (targetWidth-w) / 2)
         transform.put(1, 2, transform.get(1, 2)[0] + (targetHeight-h) / 2)
-        Imgproc.warpAffine(image, out, transform, Size(targetWidth, targetHeight), Imgproc.INTER_LINEAR,
+        Imgproc.warpAffine(image, out, transform, Size(targetWidth, targetHeight), Imgproc.INTER_CUBIC,
             Core.BORDER_CONSTANT, Scalar.all(255.0))
         return out
     } catch (e: Throwable) {

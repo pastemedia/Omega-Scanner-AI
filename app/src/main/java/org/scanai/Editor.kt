@@ -1,7 +1,9 @@
 package org.scanai
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -13,12 +15,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 @Composable
 internal fun PrintedTextPicker(
@@ -73,11 +89,141 @@ internal fun PrintedTextPicker(
     }
 }
 
+private val cropGreen = Color(0xFF51F6C5)
+private val cropDark = Color(0xFF003B32)
+private val cornerNames = listOf("Top left", "Top right", "Bottom right", "Bottom left")
+
+private fun Rect.screen(point: Corner) = Offset(left + width * point.x, top + height * point.y)
+
+private fun List<Corner>.moveCorner(index: Int, dx: Float, dy: Float): List<Corner>? {
+    val from = this[index]
+    val to = Corner((from.x + dx).coerceIn(0f, 1f), (from.y + dy).coerceIn(0f, 1f))
+    if (from == to) return null
+    return toMutableList().apply { this[index] = to }.takeIf(::validCrop)
+}
+
+private fun DrawScope.drawPreview(image: ImageBitmap, left: Float, top: Float, w: Float, h: Float) {
+    drawImage(image, srcOffset = IntOffset.Zero, srcSize = IntSize(image.width, image.height),
+        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+        dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
+        filterQuality = FilterQuality.Low)
+}
+
+// Draw the same texture through a circular clip. No cropped bitmaps are allocated during a drag.
+private fun DrawScope.drawLoupe(image: ImageBitmap, bounds: Rect, point: Corner) {
+    val radius = minOf(64.dp.toPx(), size.minDimension * .24f)
+    if (radius < 18.dp.toPx()) return
+    val inset = radius + 8.dp.toPx()
+    val top = Offset(if (point.x < .5f) size.width - inset else inset, inset)
+    val center = if ((bounds.screen(point) - top).getDistance() < radius + 28.dp.toPx())
+        Offset(top.x, size.height - inset) else top
+    val clip = Path().apply { addOval(Rect(center, radius)) }
+    val width = bounds.width * 3.5f
+    val height = bounds.height * 3.5f
+    drawCircle(Color.Black.copy(alpha = .55f), radius + 4.dp.toPx(), center)
+    clipPath(clip) {
+        drawCircle(cropDark, radius, center)
+        drawPreview(image, center.x - width * point.x, center.y - height * point.y, width, height)
+        for (direction in listOf(Offset(1f,0f), Offset(-1f,0f), Offset(0f,1f), Offset(0f,-1f))) {
+            val start = center + direction * 4.dp.toPx()
+            val end = center + direction * (radius * .72f)
+            drawLine(cropDark, start, end, 3.dp.toPx())
+            drawLine(cropGreen, start, end, 1.dp.toPx())
+        }
+    }
+    drawCircle(Color.White, radius, center, style = Stroke(2.dp.toPx()))
+}
+
+@Composable
+private fun CropCanvas(image: ImageBitmap, corners: List<Corner>, update: (List<Corner>) -> Unit) {
+    val latest by rememberUpdatedState(corners)
+    val onMove by rememberUpdatedState(update)
+    var active by remember(image) { mutableIntStateOf(-1) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        if (w < 2 || h < 2) return@BoxWithConstraints
+        val hitRadius = with(density) { 26.dp.toPx() }
+        // Keep the area outside the photo touchable, even when using the full frame.
+        val gutter = minOf(hitRadius + 1f, w * .18f, h * .18f)
+        val scale = minOf((w - 2*gutter) / image.width, (h - 2*gutter) / image.height)
+        val width = (image.width * scale).roundToInt().coerceAtLeast(1).toFloat()
+        val height = (image.height * scale).roundToInt().coerceAtLeast(1).toFloat()
+        val left = ((w-width)/2).roundToInt().toFloat()
+        val top = ((h-height)/2).roundToInt().toFloat()
+        val bounds = Rect(left, top, left+width, top+height)
+
+        Canvas(Modifier.fillMaxSize().pointerInput(image, bounds) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                var points = latest
+                val i = points.indices.minBy { (bounds.screen(points[it]) - down.position).getDistance() }
+                if ((bounds.screen(points[i]) - down.position).getDistance() > hitRadius) return@awaitEachGesture
+                down.consume()
+                active = i
+                try {
+                    drag(down.id) { change ->
+                        val delta = change.positionChange()
+                        change.consume()
+                        // Accumulate each event, including those between consecutive frames.
+                        points.moveCorner(i, delta.x / width, delta.y / height)?.let {
+                            points = it
+                            onMove(it)
+                        }
+                    }
+                } finally { active = -1 }
+            }
+        }) {
+            drawPreview(image, left, top, width, height)
+            val points = corners.map { bounds.screen(it) }
+            val outline = Path().apply {
+                moveTo(points.first().x, points.first().y)
+                for (i in 1..3) lineTo(points[i].x, points[i].y)
+                close()
+            }
+            val mask = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(bounds)
+                addPath(outline)
+            }
+            drawPath(mask, Color.Black.copy(alpha=.48f))
+            drawPath(outline, cropDark, style = Stroke(3.5.dp.toPx()))
+            drawPath(outline, cropGreen, style = Stroke(1.8.dp.toPx()))
+            points.forEachIndexed { i, p ->
+                val radius = if (active == i) 15.dp.toPx() else 11.dp.toPx()
+                drawCircle(cropDark, radius + 1.dp.toPx(), p)
+                drawCircle(if (active==i) cropGreen else Color.White, radius, p)
+                drawCircle(cropDark, 6.dp.toPx(), p)
+                drawCircle(cropGreen, 2.dp.toPx(), p)
+            }
+            corners.getOrNull(active)?.let { drawLoupe(image, bounds, it) }
+        }
+        corners.forEachIndexed { i, point ->
+            val center = bounds.screen(point)
+            fun nudge(dx: Float, dy: Float): Boolean {
+                val moved = latest.moveCorner(i, dx / width, dy / height) ?: return false
+                onMove(moved)
+                return true
+            }
+            Spacer(Modifier.absoluteOffset {
+                IntOffset((center.x-hitRadius).roundToInt(), (center.y-hitRadius).roundToInt())
+            }.size(52.dp).semantics {
+                contentDescription = "${cornerNames[i]} crop corner"
+                stateDescription = "${(point.x*100).roundToInt()}% across, ${(point.y*100).roundToInt()}% down"
+                customActions = listOf(
+                    CustomAccessibilityAction("Move left") { nudge(-1f, 0f) },
+                    CustomAccessibilityAction("Move right") { nudge(1f, 0f) },
+                    CustomAccessibilityAction("Move up") { nudge(0f, -1f) },
+                    CustomAccessibilityAction("Move down") { nudge(0f, 1f) }
+                )
+            })
+        }
+    }
+}
+
 @Composable
 fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
-    val image = d.result ?: d.image
-    val preview = remember(image) { image.asImageBitmap() }
-    val latest by rememberUpdatedState(d)
     val editing = d.result==null
     Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -87,52 +233,48 @@ fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
             Spacer(Modifier.weight(1f))
             TextButton(onClick={vm.turn(d)}) { Text("Rotate") }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF15211F)).padding(22.dp),
-            contentAlignment=Alignment.Center) {
-            Box(Modifier.aspectRatio(image.width.toFloat()/image.height)) {
-                Image(preview,"Scanned image",Modifier.fillMaxSize())
-                if (editing) Canvas(Modifier.fillMaxSize().pointerInput(image) {
-                    var index = 0
-                    var corners = latest.corners
-                    detectDragGestures(onDragStart={ start ->
-                        corners = latest.corners
-                        index = corners.indices.minBy {
-                            val pt = corners[it]
-                            (Offset(pt.x*size.width,pt.y*size.height)-start).getDistance()
-                        }
-                    }) { change,drag ->
-                        change.consume()
-                        // More than one pointer event can arrive before the next recomposition.
-                        val points = corners.toMutableList()
-                        val old = points[index]
-                        points[index]=Corner((old.x+drag.x/size.width).coerceIn(0f,1f),
-                            (old.y+drag.y/size.height).coerceIn(0f,1f))
-                        if (validCrop(points)) {
-                            corners=points
-                            vm.draft=latest.copy(corners=points)
-                        }
-                    }
-                }) {
-                    val points=d.corners.map { Offset(size.width*it.x,size.height*it.y) }
-                    val color=Color(0xFF00D1A1)
-                    val outline=Path().apply {
-                        moveTo(points.first().x,points.first().y)
-                        points.drop(1).forEach { lineTo(it.x,it.y) }
-                        close()
-                    }
-                    drawPath(outline,color.copy(alpha=.12f))
-                    drawPath(outline,color,style=androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
-                    points.forEach {
-                        drawCircle(Color.White,10.dp.toPx(),it)
-                        drawCircle(Color(0xFF006956),7.dp.toPx(),it)
-                    }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // On short landscape screens keep the entire photo and its corner handles visible.
+            if (maxHeight < 360.dp && maxWidth >= 480.dp) {
+                Row(Modifier.fillMaxSize(), verticalAlignment=Alignment.CenterVertically) {
+                    EditorPhoto(vm,d,Modifier.weight(1f).fillMaxHeight())
+                    EditorControls(vm,d,Modifier.width(264.dp).verticalScroll(rememberScrollState()))
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    EditorPhoto(vm,d,Modifier.weight(1f).fillMaxWidth())
+                    EditorControls(vm,d,Modifier.fillMaxWidth())
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EditorPhoto(vm: ScannerModel, d: Draft, modifier: Modifier) {
+    val image = d.result ?: d.image
+    val preview = remember(image) { image.asImageBitmap() }
+    Box(modifier.background(Color(0xFF15211F)), contentAlignment=Alignment.Center) {
+        if (d.result == null) CropCanvas(preview,d.corners) { vm.draft=d.copy(corners=it) }
+        else Image(preview,"Scanned image",Modifier.fillMaxSize().padding(16.dp))
+    }
+}
+
+@Composable
+private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
+    val editing = d.result == null
+    Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
         if (editing) {
-            Row(verticalAlignment=Alignment.CenterVertically) {
-                Text("Drag corners to adjust")
-                TextButton(onClick={vm.draft=d.copy(corners=frame)}) { Text("Full page") }
+            val detected = d.autoCorners
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                FilterChip(selected=d.corners==detected, enabled=detected!=null, onClick={
+                    if (detected!=null) vm.draft=d.copy(corners=detected)
+                }, label={ Text("Auto crop") })
+                FilterChip(selected=d.corners==frame, onClick={ vm.draft=d.copy(corners=frame) },
+                    label={ Text("Full page") })
+                Text(if (detected == null) "Drag to crop" else "Drag corners",
+                    style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             PrintedTextPicker(d.language, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
