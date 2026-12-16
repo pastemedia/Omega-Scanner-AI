@@ -1,3 +1,67 @@
+# ScanAI 0.7 training and performance
+
+## Printed Meitei Mayek
+
+ScanAI 0.7 updates both native-script models and keeps all six OCR models in the APK. Smart cleanup and the automatic reader ran on the same synthetic pages in 0.6 and 0.7. A character error is an insertion, deletion or substitution of a Unicode code point after NFC normalization and whitespace collapsing. An exact page has no such errors. A digit error compares just the native digit sequences in reading order.
+
+| Test | 0.6 | 0.7 |
+|---|---:|---:|
+| Errors on 24 previously used prose pages, 13,570 characters | 4 | 2 |
+| Errors on 20 new pages of sample records, 6,613 characters | 9 | 3 |
+| Total errors over 20,183 characters | 13 | 5 |
+| Character error rate | 0.0644% | 0.0248% |
+| Pages matching the reference exactly | 32/44 | 40/44 |
+| Native digit errors | 1/1,265 | 0/1,265 |
+| Errors in the Fast pass before retries | 83 | 57 |
+| Pages requiring a second pass | 20 | 18 |
+
+The new test has 280 unique lines containing numbers, dates, parentheses and punctuation in two weights of Noto Sans Meetei Mayek at 21–45 pixels. It includes shaded, tilted, blurred, worn and clean pages. The older set has 405 distinct lines. Neither set was used to choose these model weights. Some words and typefaces recur across sets. The older set was used when developing Smart cleanup in 0.6. These tests do not estimate real-world accuracy. All results use synthetic single-column print. The five remaining errors involve vowel signs and question marks. Review important names, punctuation and numbers.
+
+Smart cleanup matters. Without it, single-block desktop Tesseract made 1,300 errors with Fast and 1,211 with Deep on the 6,613-character document set. The corresponding 0.6 counts were 1,348 and 1,225. These raw, single-pass measurements omit the automatic reader's retries. On the separate Smart regression set of 10 English and 10 Bengali pages, the automatic reader matched all 2,302 characters. Those four models are unchanged.
+
+## Training and validation
+
+We verified that integer exports of the two 0.5 float checkpoints exactly reproduced the 0.6 Mayek files. Both LSTM networks continued for 4,800 iterations at learning rate 0.00035. The first training pool contained 6,144 generated lines of small print, vowel and final-letter combinations, numbers, punctuation and varied print quality. Because no Fast candidate met the previous validation limits, the Fast network then continued for 2,400 iterations at 0.00030 on 2,048 additional clean lines mixed with 1,792 lines from the first stage. No user documents were used. None of the 8,192 distinct new training lines matched any of the 1,408 development lines or 685 page test lines.
+
+Evaluate integer exports every 1,200 iterations in the first stage and 800 iterations in the second. A candidate can lose at most 0.10 percentage points on each of the three older validation sets. Give equal weight to the two new sets as a group and the three legacy sets as a group. Keep the lowest eligible score, including the old model as a fallback. The Fast checkpoint came from the second stage at 1,600 additional iterations, or 6,400 total beyond 0.6. The selected Deep checkpoint was at 4,800 iterations.
+
+| Development set | Fast 0.6 | Fast 0.7 | Deep 0.6 | Deep 0.7 |
+|---|---:|---:|---:|---:|
+| Printed text, 384 lines | 0.734% | 0.415% | 0.418% | 0.185% |
+| Numbers, 256 lines | 2.067% | 0.546% | 1.362% | 0.333% |
+| Clean print, 128 lines | 0.297% | 0.318% | 0.269% | 0.195% |
+| Degraded print, 384 lines | 1.002% | 0.760% | 0.640% | 0.568% |
+| Punctuation, 256 lines | 0.583% | 0.389% | 0.199% | 0.229% |
+
+These values are the BCER reported by Tesseract lstmeval. Lower is better. Fast lost 0.021 percentage points on clean print, and Deep lost 0.030 on punctuation. Both retrained models have the original alphabet. Together they occupy 201,478 bytes.
+
+Use the accompanying training kit's `parents` folder or the 0.5 kit's `checkpoints` folder. Use a fresh output directory for each run. Install Tesseract 5.5 training tools, Pillow with RAQM, NumPy and Noto Sans Meetei Mayek Regular and Bold. The starter files must reproduce the original 0.6 digests. Use the preserved float trainers to continue training. The Android integer assets are for inference.
+
+```sh
+python tools/train_print.py /path/to/parents /tmp/scanai-print
+python tools/mayek_documents.py /tmp/scanai-records
+python tools/mayek_holdout.py score /tmp/scanai-records /tmp/scanai-print/selected/tessdata /tmp/scanai-fast
+python tools/mayek_holdout.py score /tmp/scanai-records /tmp/scanai-print/selected/accurate/tessdata /tmp/scanai-deep
+(cd app/src/main/assets && sha256sum -c models.sha256)
+```
+
+The training kit includes the generators, pre-training and selected checkpoints, model exports, test images, transcripts, per-page measurements and desktop adapters. The app's compiled Kotlin runs with Java2D, Linux OpenCV 4.10 and Tesseract 5.5 for the automatic comparison. The separate two-page sample uses document-12 and page-17 with unedited OCR text. All 152 extracted words matched the source text.
+
+## Code performance
+
+- Smart verifies the whole page before switching to a single grayscale channel. Even a small colored mark between exposure samples keeps the color path active. Flat white-point maps use a lookup table. All 57 Smart comparisons matched 0.6 pixel checksums, including mixed color charts and photos.
+- Full Smart cleanup and deskew on 44 grayscale fixtures (24 Mayek prose pages, 10 English and 10 Bengali) averaged 35.27 ms per page, down from 52.17 ms. This is single-thread desktop CPU time, averaging per-page medians over five interleaved runs per version. It excludes file I/O and OCR. Additional peak resident memory during enhancement alone on a synthetic 2,598 × 3,464 grayscale input fell from 34.5 MiB to 16.7 MiB.
+- The strip planner reads up to 32,768 pixels at a time for standard page widths and stops counting after confirming three dark pixels and their outer bounds. On a synthetic 2,480 × 3,508 page it requested 270 bitmap reads instead of 3,508. Median desktop CPU time for that step went from 24.66 to 10.30 ms in 21 timed runs. The nine strips and the output of 65 additional randomized cases matched the previous planner.
+- A failed enlargement reuses the original Deep result when one is available. A Fast attempt can still fall back to full-size Deep OCR. Partial strips never replace a full reading.
+
+These are measurements of individual processing stages. Phone speed, battery use and the effect of real camera noise remain unverified.
+
+## Android checks for 0.7
+
+Both preview APKs use version code 9, contain six verified model files and omit the internet permission. They share the development signing certificate used by 0.6. All 48 JVM tests passed. Android lint reported no errors and two existing warnings about kapt and the optional ARM-only build. The ARM64 package received signature, model, ABI and ELF alignment checks. Physical-device testing is still needed.
+
+All 17 Android instrumentation tests passed on an Android 9 x86-64 emulator after installing the signed universal APK over 0.6. There was no default network route, and the app launched offline. Tests covered colored marks between sampled rows, Mayek text coordinates on large pages, page detection, library migration and searchable PDF export.
+
 # ScanAI 0.6 scan quality and evaluation
 
 ## Page boundaries

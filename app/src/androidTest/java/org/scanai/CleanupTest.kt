@@ -46,6 +46,36 @@ class CleanupTest {
         }
     }
 
+    @Test fun grayscaleOptimizationKeepsSingleColorMarksBetweenSampledRows() {
+        assertTrue(OpenCVLoader.initLocal())
+        val source = Bitmap.createBitmap(512,805,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(source)
+        canvas.drawColor(Color.rgb(212,212,212))
+        canvas.drawRect(70f,103f,382f,109f,Paint().apply { color = Color.rgb(138,138,138) })
+        try {
+            val mono = process(source,frame,Filter.SMART)
+            try {
+                val blank = mono.getPixel(80,50)
+                val line = mono.getPixel(80,105)
+                assertTrue(Color.green(blank) >= 250)
+                assertTrue(Color.green(blank)-Color.green(line) > 70)
+                assertEquals(Color.red(line),Color.green(line))
+                assertEquals(Color.green(line),Color.blue(line))
+            } finally { mono.recycle() }
+
+            // The sampled rows are spaced 20 px apart. This mark sits in the
+            // last partial band and requires inspecting the original image.
+            canvas.drawRect(120f,791f,176f,795f,Paint().apply { color = Color.rgb(181,21,26) })
+            val color = process(source,frame,Filter.SMART)
+            try {
+                val mark = color.getPixel(140,792)
+                assertTrue(Color.red(mark)-Color.green(mark) > 120)
+                assertTrue(Color.red(mark)-Color.blue(mark) > 120)
+                assertEquals(255,Color.alpha(mark))
+            } finally { color.recycle() }
+        } finally { source.recycle() }
+    }
+
     @Test fun darkPhotoBypassesPaperCorrection() {
         assertTrue(OpenCVLoader.initLocal())
         val source = Bitmap.createBitmap(256,320,Bitmap.Config.ARGB_8888)

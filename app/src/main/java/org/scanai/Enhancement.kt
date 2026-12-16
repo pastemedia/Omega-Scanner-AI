@@ -11,7 +11,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private data class Exposure(val dark: Int, val light: Int, val noise: Double, val skipCorrection: Boolean,
-                            val paperColor: DoubleArray)
+                            val paperColor: DoubleArray, val mayBeGray: Boolean)
 
 // Sample native-resolution rows so that reducing the image doesn't hide sensor noise.
 private fun exposure(rgba: Mat): Exposure {
@@ -60,7 +60,8 @@ private fun exposure(rgba: Mat): Exposure {
     val noise = percentile(differences, .5) / 1.65
     val mixedColors = saturated > samples * .35 && white.max()-white.min() < 35
     return Exposure(percentile(brightness, .02), light, noise, mostlyDark || vivid || mixedColors,
-        DoubleArray(3) { (white[it]/luma).coerceIn(.78,1.2) })
+        DoubleArray(3) { (white[it]/luma).coerceIn(.78,1.2) },
+        channels[0].contentEquals(channels[1]) && channels[0].contentEquals(channels[2]))
 }
 
 /**
@@ -82,8 +83,10 @@ private fun paperMap(small: Mat, light: Mat, scene: Exposure, boost: Mat): Boole
     val values = IntArray(cols*rows)
     val neutral = DoubleArray(3) { 1.0 / scene.paperColor[it] }
     val pale = ByteArray(w*h)
+    val cellX = IntArray(w) { it/cell }
     var paper = 0
-    for (i in white.indices) {
+    for (y in 0 until h) for (x in 0 until w) {
+        val i = y*w+x
         val r = (rgb[4*i].toInt() and 255)*neutral[0]
         val g = (rgb[4*i+1].toInt() and 255)*neutral[1]
         val b = (rgb[4*i+2].toInt() and 255)*neutral[2]
@@ -92,7 +95,7 @@ private fun paperMap(small: Mat, light: Mat, scene: Exposure, boost: Mat): Boole
         val brightness = .299*r+.587*g+.114*b
         pale[i] = ((brightness/value - .55)*1400).toInt().coerceIn(0,255).toByte()
         if (abs(value - brightness) > 14) continue
-        val index = (i/w/cell)*cols + i%w/cell
+        val index = (y/cell)*cols + cellX[x]
         weights[index]++
         values[index] += value
         paper++
@@ -122,11 +125,12 @@ private fun paperMap(small: Mat, light: Mat, scene: Exposure, boost: Mat): Boole
         Imgproc.resize(estimate,estimate,small.size(),0.0,0.0,Imgproc.INTER_LINEAR)
         val smooth = ByteArray(w*h)
         estimate.get(0,0,smooth)
-        for (i in white.indices) {
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y*w+x
             val direct = white[i].toInt() and 255
             val nearby = smooth[i].toInt() and 255
             // Only substitute where the local estimate came from printed content.
-            if (nearby > 0 && (missing[(i/w/cell)*cols + i%w/cell].toInt()!=0 ||
+            if (nearby > 0 && (missing[(y/cell)*cols + cellX[x]].toInt()!=0 ||
                     abs(nearby-direct) > 22)) white[i] = smooth[i]
         }
         light.put(0,0,white)
@@ -141,7 +145,9 @@ private fun paperMap(small: Mat, light: Mat, scene: Exposure, boost: Mat): Boole
 
 // Apply the extra contrast as a luminance change, in strips to keep memory
 // bounded even for a high-resolution page. The boost mask is single-channel.
-private fun liftFaintInk(rgb: Mat, boost: Mat, curve: Mat) {
+private fun liftFaintInk(page: Mat, boost: Mat, curve: Mat) {
+    if (!Core.hasNonZero(boost)) return
+    val color = page.channels() == 3
     val shade = Mat()
     val delta = Mat()
     try {
@@ -149,17 +155,17 @@ private fun liftFaintInk(rgb: Mat, boost: Mat, curve: Mat) {
             val v = i / 255.0
             (255 * 2.55 * v*v*v*(1-v)).roundToInt().toByte()
         })
-        Imgproc.resize(boost,boost,rgb.size())
-        for (y in 0 until rgb.rows() step 128) {
-            val end = minOf(y+128,rgb.rows())
-            val band = rgb.rowRange(y,end)
+        Imgproc.resize(boost,boost,page.size())
+        for (y in 0 until page.rows() step 128) {
+            val end = minOf(y+128,page.rows())
+            val band = page.rowRange(y,end)
             val mask = boost.rowRange(y,end)
             try {
-                Imgproc.cvtColor(band,shade,Imgproc.COLOR_RGB2GRAY)
-                Core.LUT(shade,curve,shade)
+                if (color) Imgproc.cvtColor(band,shade,Imgproc.COLOR_RGB2GRAY)
+                Core.LUT(if (color) shade else band,curve,shade)
                 Core.multiply(shade,mask,shade,1.0/255)
-                Imgproc.cvtColor(shade,delta,Imgproc.COLOR_GRAY2RGB)
-                Core.subtract(band,delta,band)
+                if (color) Imgproc.cvtColor(shade,delta,Imgproc.COLOR_GRAY2RGB)
+                Core.subtract(band,if (color) delta else shade,band)
             } finally {
                 band.release()
                 mask.release()
@@ -171,6 +177,32 @@ private fun liftFaintInk(rgb: Mat, boost: Mat, curve: Mat) {
     }
 }
 
+// Confirm the entire page is opaque grayscale. A single colored mark can
+// fall between sampled rows. Round-trip short strips to bound temporary memory.
+private fun extractIfGray(page: Mat, dst: Mat): Boolean {
+    Imgproc.cvtColor(page,dst,Imgproc.COLOR_RGBA2GRAY)
+    val check = Mat()
+    try {
+        for (y in 0 until page.rows() step 64) {
+            val end = minOf(y+64,page.rows())
+            val original = page.rowRange(y,end)
+            val gray = dst.rowRange(y,end)
+            try {
+                Imgproc.cvtColor(gray,check,Imgproc.COLOR_GRAY2RGBA)
+                Core.absdiff(original,check,check)
+                val bytes = check.reshape(1)
+                try {
+                    if (Core.hasNonZero(bytes)) return false
+                } finally { bytes.release() }
+            } finally {
+                original.release()
+                gray.release()
+            }
+        }
+        return true
+    } finally { check.release() }
+}
+
 /** Consume the rectified RGBA page. Caller owns both Mats and the result aliases one. */
 internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
     if (filter == Filter.ORIGINAL) return page
@@ -178,7 +210,6 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
     val smart = filter == Filter.SMART
     // A dense photograph has no reliable paper reference. Keep its colors unchanged.
     if (smart && (scene.skipCorrection || scene.light < 65)) return page
-    val color = smart || filter == Filter.COLOR
     val paper = Mat()
     val thumb = Mat()
     val boost = Mat()
@@ -200,16 +231,28 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
         Core.max(paper, Scalar.all(maxOf(72.0, scene.light * .39)), paper)
         // In-place cvtColor first clones the entire RGBA input. Convert directly into
         // the narrower output and release the input before expanding the paper map.
-        Imgproc.cvtColor(page, dst, if (color) Imgproc.COLOR_RGBA2RGB else Imgproc.COLOR_RGBA2GRAY)
+        val gray = smart && scene.mayBeGray && extractIfGray(page,dst)
+        val color = !gray && (smart || filter == Filter.COLOR)
+        if (!gray) Imgproc.cvtColor(page, dst, if (color) Imgproc.COLOR_RGBA2RGB else Imgproc.COLOR_RGBA2GRAY)
         page.release()
         if (scene.noise >= 3.5) {
             val sigma = (.50 + scene.noise * .025).coerceAtMost(.8)
             Imgproc.GaussianBlur(dst, dst, Size(3.0, 3.0), sigma)
         }
         if (color) Imgproc.cvtColor(paper, paper, Imgproc.COLOR_GRAY2RGB)
-        if (smart) Core.multiply(paper, Scalar(scene.paperColor),paper)
-        Imgproc.resize(paper, paper, dst.size())
-        Core.divide(dst, paper, dst, 254.0)
+        if (smart && color) Core.multiply(paper, Scalar(scene.paperColor),paper)
+        // Flat lighting can produce one white point across the page. Normalize
+        // the 256 possible input levels once instead of expanding a full map.
+        val values = paper.reshape(1)
+        val range = try { Core.minMaxLoc(values) } finally { values.release() }
+        if (range.minVal == range.maxVal) {
+            curve.put(0,0,ByteArray(256) { it.toByte() })
+            Core.divide(curve,Scalar.all(range.minVal),curve,254.0)
+            Core.LUT(dst,curve,dst)
+        } else {
+            Imgproc.resize(paper, paper, dst.size())
+            Core.divide(dst, paper, dst, 254.0)
+        }
         paper.release()
         if (smart && scene.noise < 1.5 && maxOf(dst.cols(),dst.rows()) > 2000) {
             Imgproc.GaussianBlur(dst,paper,Size(3.0,3.0),.85)

@@ -1,10 +1,16 @@
-# ScanAI 0.6 • Android preview
+# ScanAI 0.7 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
 **Website** [omegaoffsetprinters.in](https://omegaoffsetprinters.in)
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
+
+## Changes in 0.7
+
+- Both direct **Meitei Mayek** models have been retrained for small printed text, native digits, dates and punctuation. No downloads are needed. Existing text and corrections stay as saved. To reprocess an older page, open **Edit text**, choose **Meitei Mayek**, and compare **Deep OCR** with your saved text before saving.
+- **Smart** processes verified grayscale pages in one channel. A full-page check protects colored marks. Large-page retries read pixels in bands and avoid repeating a completed Deep read.
+- On 44 synthetic Mayek pages the automatic Smart workflow reduced character errors from 13 to 5 out of 20,183. Grayscale cleanup and deskew used 32% less desktop CPU time on a separate mixed-language set. See [tests and tradeoffs](TESTING.md). Proofread vowel signs, question marks and numbers on real documents.
 
 ## Better crops and cleaner pages in 0.6
 
@@ -13,7 +19,7 @@ Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direc
 - Capture now favors picture quality. The app keeps up to 3,508 pixels on the long side and about nine megapixels before deskew on higher-memory phones. Other phones use 2,880 or 2,400 pixels. Actual dimensions depend on the camera, source image and crop. A scan can take longer and occupy more storage.
 - Drag a corner for a **3.5× magnifier**. **Auto crop** restores the detected outline after manual edits or rotation. **Full page** keeps the entire image. Check all edges before saving.
 
-The three languages and all six offline OCR models are unchanged. In the [synthetic regression tests](TESTING.md), auto-crop found 18 of 18 pages, up from 14. The new Smart filter made faded text more legible, with two additional character errors on the Mayek test set. Review small print before sharing.
+Version 0.6 used the same six OCR models as 0.5. In the [synthetic regression tests](TESTING.md), auto-crop found 18 of 18 pages, up from 14. The new Smart filter made faded text more legible, with two additional character errors on the Mayek test set. Review small print before sharing.
 
 ## Mayek training in 0.5
 
@@ -30,7 +36,7 @@ Use **Smart** for scanned pages, especially when one side is darker. Check the *
 
 ## Install
 
-1. Choose **ScanAI-0.6-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.6-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
+1. Choose **ScanAI-0.7-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.7-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
 2. Open the APK in Files. If Android requests permission, allow this installer to install unknown apps. You can turn that permission off immediately after installing.
 3. If you installed the original ScanAI preview, choose **Update**. Both APKs share its app ID and signing certificate. Keep the installed app and its data. If Android refuses the update, try the universal APK or export your documents before considering a reinstall.
 4. Start ScanAI in airplane mode. Choose **New scan** and allow camera access, or choose **Import** to select an image already on your phone.
