@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -32,11 +31,12 @@ private fun MayekDraft.reviewHint(): String {
 }
 
 @Composable
-fun MayekReview(vm: ScannerModel, page: Page, close: () -> Unit) {
-    val draft = remember(page.text) { MayekScript.convert(page.text) }
+internal fun MayekReview(vm: ScannerModel, session: ReviewSession, close: () -> Unit) {
+    val page = session.page
+    val draft = requireNotNull(session.draft)
+    val hasSource = remember(page.text) { MayekScript.hasSource(page.text) }
     val suggestions = remember(page.text) { MayekScript.suggestions(page.text) }
-    val initial = page.mayek ?: draft.text
-    var text by rememberSaveable(page.id, initial) { mutableStateOf(initial) }
+    var text by session.edits
     var action by remember { mutableStateOf<MayekAction?>(null) }
     var suggestion by remember { mutableStateOf<String?>(null) }
     val mayek = remember { FontFamily(Font(R.font.mayek)) }
@@ -44,7 +44,7 @@ fun MayekReview(vm: ScannerModel, page: Page, close: () -> Unit) {
     val context = LocalContext.current
 
     fun cancel() {
-        if (text != initial) action = MayekAction.DISCARD else close()
+        if (session.editedOriginal) action = MayekAction.DISCARD else close()
     }
     fun copy(value: String) {
         clipboard.setText(AnnotatedString(value))
@@ -70,8 +70,7 @@ fun MayekReview(vm: ScannerModel, page: Page, close: () -> Unit) {
                     Text("Meitei Mayek", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     TextButton(enabled = text.isNotBlank(), onClick = {
-                        vm.saveMayek(page, text)
-                        close()
+                        vm.saveMayek(page, text, close)
                     }) { Text("Save") }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -82,7 +81,8 @@ fun MayekReview(vm: ScannerModel, page: Page, close: () -> Unit) {
                         Text("For Manipuri written in Bengali script only. Saving keeps the original text.",
                             style = MaterialTheme.typography.bodyMedium)
                         if (page.mayekNeedsReview) {
-                            Text("Source text changed. Check your saved draft or regenerate it.",
+                            Text(if (hasSource) "Source text changed. Check your saved draft or regenerate it."
+                                else "Source text changed. Check the saved copy before exporting it.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error)
                         }
@@ -109,7 +109,7 @@ fun MayekReview(vm: ScannerModel, page: Page, close: () -> Unit) {
                         }
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             TextButton(onClick = { copy(text) }, enabled = text.isNotBlank()) { Text("Copy draft") }
-                            if (text != draft.text && MayekScript.hasSource(page.text)) {
+                            if (text != draft.text && hasSource) {
                                 TextButton(onClick = { action = MayekAction.RESET }) { Text("Regenerate") }
                             }
                             if (page.mayek != null) {
@@ -165,10 +165,7 @@ fun MayekReview(vm: ScannerModel, page: Page, close: () -> Unit) {
                     when (selected) {
                         MayekAction.DISCARD -> close()
                         MayekAction.RESET -> text = draft.text
-                        MayekAction.REMOVE -> {
-                            vm.saveMayek(page, null)
-                            close()
-                        }
+                        MayekAction.REMOVE -> vm.saveMayek(page, null, close)
                     }
                 }) { Text(when (selected) {
                     MayekAction.REMOVE -> "Remove"

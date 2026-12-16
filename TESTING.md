@@ -1,3 +1,66 @@
+# ScanAI 0.4.1 audit
+
+This Android preview keeps recognition on the device. The main gains are smaller APKs and lower memory use when processing and exporting scans. Printed Meitei Mayek recognition is experimental. The camera, recognition of real printed pages and ARM64 performance need testing on physical phones.
+
+## Package checks
+
+| Package | 0.4 bytes | 0.4.1 bytes | Reduction |
+|---|---:|---:|---:|
+| ARM64 | 56,399,724 | 31,015,942 | 45.0% |
+| Universal | 94,511,033 | 69,127,247 | 26.9% |
+
+Both APKs have package ID `org.scanai`, version code 6, minimum API 26 and target API 35. Both pass APK signature verification with the 0.4 preview certificate. This is a development signing key. The universal build includes ARM64, ARMv7 and x86-64. ELF load segments in all packaged 64-bit libraries have at least 16 KiB alignment. A physical 16 KiB device was not tested.
+
+Neither APK requests internet permission. All six OCR files in each APK match `assets/models.sha256`. Before loading a model for the first time, ScanAI checks its local copy. It verifies replacements before an atomic rename, so an incomplete copy leaves the old file intact. A previously loaded model can be reused in the same process. Saved page text is never rewritten on upgrade.
+
+The app now uses AndroidX EXIF for imported photos. The dependency on Bouncy Castle for PDF public-key encryption was removed. The scanner writes ordinary searchable PDFs. Android cloud backups and device transfers exclude private scan files and the library. Copies a user exports or shares are outside these rules.
+
+## OCR tradeoffs
+
+The three Deep models use integer weights derived from the 0.4 models. The fast models are unchanged. CPU times below are medians from single-threaded desktop Tesseract 5.5.0 on x86-64. The tests used synthetic pages. They do not predict battery use, end-to-end timing or accuracy on a phone.
+
+| Deep OCR regression set | 0.4 CPU | 0.4.1 CPU | Normalized character edits in each version |
+|---|---:|---:|---:|
+| 10 cleaned English pages | 5.494 s | 3.949 s | 0 of 1,342 |
+| 10 cleaned Bengali pages | 5.216 s | 3.473 s | 0 of 960 |
+| 5 Mayek pages and 6 alphabet charts | 1.475 s | 1.085 s | 9 of 1,190 |
+
+The first two rows used the existing Smart-filtered fixtures, automatic layout (PSM 3), one process per image and three interleaved paired runs. The 20-page median fell from 10.710 to 7.422 CPU seconds. On the same synthetic scenes before cleanup the two networks made 937 and 935 edits, respectively. The last row used single-block layout (PSM 6), one process per batch and four interleaved pairs. All 11 single-block outputs were identical between versions. The five Mayek pages alone had two edits across 386 code points. The six alphabet charts had seven across 804. In alternate automatic layout the five Mayek pages had 43 errors in 0.4 and 41 in 0.4.1.
+
+There is a small regression on the separate 128-line Mayek validation set. Tesseract's BCER went from 0.694% to 0.740% and BWER from 2.995% to 3.229%. Check vowel signs, punctuation and numbers against the scan before publishing. Deep OCR can make a different mistake from the first reading. The editor keeps both versions available for review.
+
+A separate end-to-end desktop check reused five Smart-filtered Mayek fixtures. Tesseract reads and confidence values went through the compiled Kotlin selection and export code. It kept four fast results and used an enlarged Deep OCR retry on the small-print page. All five selected readings matched the reference strings. The sample PDF was generated from those readings. Extraction with `pdftotext` returned the same 74 words as the TXT.
+
+## Memory, storage and reliability
+
+- A desktop JVM running the compiled export routine with Android resource and image metadata adapters reproduced a 0.4 heap failure with `-Xmx48m` and 72 copies of a roughly 1 MB JPEG. With the same settings 0.4.1 exported 72 pages in 75,380,834 bytes. Text extraction recovered the expected Mayek word on every page. The first embedded JPEG matched the input byte for byte and no PDFBox scratch files remained. PDFBox now uses an 8 MiB memory threshold for stream storage and spills to private cache. That threshold is only for streams. Allow disk space for scratch, output and a destination copy.
+- A desktop OpenCV adapter measured the increase in process peak resident memory after creating a 2400 × 2400 input. Original dropped from 43.8 to 22.4 MiB, Gray from 45.4 to 29.1, B&W from 45.6 to 28.8, Enhance from 45.6 to 39.7 and Smart from 45.4 to 41.0. Two perspective-corrected cases stayed around 43 MiB. Pixel checksums matched across all seven comparisons.
+- The library now loads titles, folders, dates, cover IDs and page counts. An in-memory SQLite fixture of 200 documents with ten pages each returned 200 rows for the list, down from 2,200 rows. The sum of the UTF-8 field lengths fell from 5,346,380 to 15,180 bytes in this fixture with 2,000 characters and 40 line boxes per page. This measures returned field data only. Literal substring search still scans text, now on a background thread after a 150 ms delay.
+- Database updates change only the edited fields. Reordering preserves corrections. A conversion based on an outdated source cannot overwrite a newer one. Failed saves leave the review open. Review drafts survive rotation but can still be lost if Android kills the process. Exports keep the chosen page and type while the system file picker is open.
+- Preview, analysis and capture now share a viewport. The auto shutter requires a fresh outline within the visible preview and resets after focus, torch and lifecycle changes. Verify alignment on physical phones with different aspect ratios.
+
+## Tests completed
+
+The project passed 35 JVM tests. Android lint reported zero errors and two warnings. The ARM64-only option excludes x86-64 by design. Use the universal APK for x86-64. The other warning recommends moving Room's annotation processor from kapt to KSP. A narrow resource-type suppression covers reading the bundled binary Mayek TTF as a byte stream for PDFBox. Direct and converted text extraction are covered by Android tests.
+
+An Android 9 x86-64 software emulator was updated in place from 0.4 with Wi-Fi and data disabled. The first 0.4.1 build passed eight tests including a hash check on all six installed model files. The final universal APK passed all ten AndroidJUnitRunner tests and launched its main activity with no default network. The new tests include a JPEG with 90-degree EXIF rotation and an export of 69 repeated pages, verifying text on the final page after PDFBox spills to disk. The ARM64 variant received signature, package and model checks only.
+
+## Reproduce the checks
+
+Use the build setup in README.md. With Tesseract 5.5.0 training tools installed, run the converter on an extracted 0.4 source tree. The output directory must be new. It verifies the three source hashes before generating integer models.
+
+```sh
+python3 tools/quantize_ocr.py /path/to/0.4/app/src/main/assets/accurate/tessdata /tmp/scanai-deep-int
+diff -r /tmp/scanai-deep-int app/src/main/assets/accurate/tessdata
+(cd app/src/main/assets && sha256sum -c models.sha256)
+./gradlew testDebugUnitTest lintDebug assemblePreview
+./gradlew connectedDebugAndroidTest
+```
+
+Use the page checks below for the Mayek test images. The current training script exports integer weights for both networks. Keep the floating-point checkpoints outside the app if you intend to continue training. After replacing a verified model, regenerate the manifest with `(cd app/src/main/assets && sha256sum tessdata/*.traineddata accurate/tessdata/*.traineddata > models.sha256)` and rerun the tests. ScanAI never downloads a model.
+
+For an upgrade check, use the same signing certificate in both builds. Run both engines in each script in 0.4, leave the private files in place, turn off Wi-Fi and mobile data, then update in place. Run `OfflineTest.readAndExport` to check recognition, installed model hashes, line confidence, and text extraction. Use `FileDeviceTest` to check rotation and the PDF spill path. Real camera testing should include low light, focus and torch changes, rapid closing and reopening, rotating during text review, manual adjustments after a missed crop, and long exports with limited disk space.
+
 # ScanAI 0.4 test notes
 
 ## Direct Meitei Mayek OCR
@@ -18,7 +81,7 @@ python tools/mayek_eval.py --tessdata-dir /tmp/scanai-mayek-training/accurate/te
 
 Start with a fresh training directory. The trainer renders 5,120 training lines and 128 separate validation lines using fixed seeds, 110 illustrative tokens, randomized syllables and digits, two weights, size variation, horizontal scaling, blur and slight rotation. The tokens supply glyph examples only. The engine has no dictionary and does not replace unfamiliar text with a known word. The identity recoder has no need for Han radical data or external script property tables. Tesseract may warn about the missing optional tables and config during preparation. Validate the emitted models before updating the two corresponding `mni.traineddata` files under `app/src/main/assets`. Keep the training folder outside the APK. CPU, library and font differences may affect results.
 
-The fast network uses 28-pixel line height, 18,000 iterations and integer weights. Deep OCR uses a 36-pixel network, 20,000 iterations and floating point weights. Mayek defaults to single-block segmentation. Automatic layout sometimes reordered short, aligned lines. If the initial result warrants a retry and most line boxes are under 34 pixels tall on an image of up to one megapixel, the retry uses twice the width and height. The app maps line positions back to the saved image.
+The fast network uses 28-pixel line height, 18,000 iterations and integer weights. In 0.4, Deep OCR used a 36-pixel network, 20,000 iterations and floating-point weights. Version 0.4.1 exports that network with integer weights. Mayek defaults to single-block segmentation. Automatic layout sometimes reordered short, aligned lines. If the initial result warrants a retry and most line boxes are under 34 pixels tall on an image of up to one megapixel, the retry uses twice the width and height. The app maps line positions back to the saved image.
 
 ### Reproduce the desktop page checks
 
@@ -32,7 +95,8 @@ Each run renders five JPEGs and writes their references, predictions and scores.
 | Model | Single-block errors on 386 code points | Automatic layout errors on 386 code points | Tesseract validation BCER on 128 synthetic lines |
 |---|---:|---:|---:|
 | Fast | 14 (3.63%) | 58 (15.03%) | 0.421% |
-| Deep | 2 (0.52%) | 43 (11.14%) | 0.694% |
+| Deep 0.4 | 2 (0.52%) | 43 (11.14%) | 0.694% |
+| Deep 0.4.1 | 2 (0.52%) | 41 (10.62%) | 0.740% |
 
 The sets test different properties. The validation lines use randomized content and the same rendering process as training. The five independent page layouts include longer lines and more pronounced tilt. Deep OCR can still introduce errors, so compare versions before saving.
 

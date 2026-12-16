@@ -1,4 +1,4 @@
-# ScanAI 0.4 • Android preview
+# ScanAI 0.4.1 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
@@ -6,9 +6,16 @@
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
 
+## Changes in 0.4.1
+
+- The ARM64 download is 31.0 MB and the universal download is 69.1 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
+- The library loads document summaries. Text search runs in the background. Review drafts survive rotation, and a failed save keeps your edits open. Save your work before closing the app.
+- Auto capture uses the visible preview area and waits for a fresh, stable outline after focusing, changing the torch or resuming the camera.
+- Long PDF exports use temporary private storage to reduce memory use. Leave enough free space for the PDF and temporary copies. Bengali and Mayek vowel signs are preserved in exported filenames.
+
 ## Install
 
-1. Choose **ScanAI-0.4-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.4-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
+1. Choose **ScanAI-0.4.1-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.4.1-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
 2. Open the APK in Files. If Android requests permission, allow this installer to install unknown apps. You can turn that permission off immediately after installing.
 3. If you installed the original ScanAI preview, choose **Update**. Both APKs share its app ID and signing certificate. Keep the installed app and its data. If Android refuses the update, try the universal APK or export your documents before considering a reinstall.
 4. Start ScanAI in airplane mode. Choose **New scan** and allow camera access, or choose **Import** to select an image already on your phone.
@@ -45,7 +52,7 @@ For example, the Bengali-script word মণিপুর becomes ꯃꯅꯤꯄꯨ�
 
 ## Privacy and limitations
 
-Scans live in private app storage. Android backup is disabled. Exported documents and copies sent to other apps are outside ScanAI's control. A shared file can stay in the app cache until cleanup on a later launch after 24 hours. Uninstalling or clearing app data removes the local library. Export important scans first. Editing OCR text does not redact the image.
+Scans live in private app storage. Android backup is disabled. The app also excludes its files and databases from Android 12 and later device transfers. Exported documents and copies sent to other apps are outside ScanAI's control. A shared file can stay in the app cache until cleanup on a later launch after 24 hours. Uninstalling or clearing app data removes the local library. Export important scans first. Editing OCR text does not redact the image.
 
 This preview is signed using a development key. Builds signed with another key require uninstalling the existing app first. Use a controlled release key for production. No handwriting recognition or automatic script detection is included. Capture or import one image at a time. Correct orientation and crop before saving each page. Test with non-sensitive samples first.
 
@@ -60,7 +67,7 @@ Use JDK 17, Android SDK 35 and Build Tools 34.0.0. Open this folder as a Gradle 
 ./gradlew assemblePreview -Parm64Only
 ```
 
-The preview APK is generated under app/build/outputs/apk/preview/. The second command requires an attached Android device or running emulator. It tests a synthetic tilted page, five filters, faint and false edges, padded camera buffers, English, Bengali, direct Meitei Mayek and conversion samples and PDF text extraction. For a manual offline check, install fresh with airplane mode already on, capture a page in each language, reorder the pages, reopen the app, search for a word from each page, then save a local PDF and verify search in a PDF reader. Check camera permission denial and document deletion as well.
+The preview APK is generated under app/build/outputs/apk/preview/. The second command requires an attached Android device or running emulator. It tests tilted paper, five filters, faint and false edges, padded camera buffers, EXIF rotation, database upgrades, search, all three OCR languages, conversion and PDF text extraction including a long document. For a manual offline check, install fresh with airplane mode already on, capture a page in each language, reorder the pages, reopen the app, search for a word from each page, then save a local PDF and verify search in a PDF reader. Check camera permission denial and document deletion as well.
 
 ## Verification
 
@@ -68,7 +75,7 @@ See [TESTING.md](TESTING.md) for the model evaluation, training commands and And
 
 ## Included assets
 
-- English and Bengali traineddata from https://github.com/tesseract-ocr/tessdata_fast and https://github.com/tesseract-ocr/tessdata_best under Apache 2.0. The larger files are in assets/accurate/tessdata. Both sets ship in each APK. Model files are copied to private storage as needed, with no download.
+- English and Bengali traineddata from https://github.com/tesseract-ocr/tessdata_fast and https://github.com/tesseract-ocr/tessdata_best under Apache 2.0. The Deep OCR files in assets/accurate/tessdata are integer conversions of the corresponding best networks. See [the conversion tool](tools/quantize_ocr.py). Both sets ship in each APK. The app checks the private model copy against the bundled SHA-256 manifest on first load in each process and replaces outdated files locally.
 - Noto Sans, Noto Sans Meetei Mayek and Noto Sans Bengali from https://github.com/notofonts/noto-fonts under SIL OFL 1.1.
 - License texts are included under app/src/main/assets. Android dependencies and versions are listed in app/build.gradle.
 - The Bengali-script Manipuri to Meitei Mayek converter is a Kotlin adaptation of [MayekScript](https://github.com/pastemedia/Manipuri-AI/blob/main/training/mayekscript.py) by SB Luwang, Omega Offset Printers. No desktop translation service, Python runtime or remote API is required.

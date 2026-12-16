@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeometryTest {
+    @Test fun exportTitlesKeepVowelSignsAndRemoveSeparators() {
+        assertEquals("ꯂꯥꯏꯔꯤꯛ_বাংলা_1",safeName("ꯂꯥꯏꯔꯤꯛ/বাংলা:1"))
+    }
+
     @Test fun normalizesAllCornerPermutations() {
         val p = listOf(Corner(.23f,.05f), Corner(.89f,.16f), Corner(.81f,.86f), Corner(.08f,.87f))
         for (order in listOf(p,p.reversed())) for (i in 0..3) {

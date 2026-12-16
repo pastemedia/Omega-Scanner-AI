@@ -1,11 +1,15 @@
 package org.scanai
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.*
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
-import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode
 import java.io.File
 import java.io.OutputStream
@@ -30,18 +34,43 @@ enum class Format(val ext: String, val mime: String, val title: String) {
 
 fun Context.photo(id: String) = File(filesDir,"$id.jpg")
 
+// res/font/mayek.ttf is a binary TTF shared with Compose. PDFBox needs its
+// original bytes. Resources.openRawResource also accepts file-backed fonts.
+@android.annotation.SuppressLint("ResourceType")
+private fun Context.mayekFont() = resources.openRawResource(R.font.mayek)
+
+// The scanner always saves an 8-bit RGB JPEG. Read only its size, then stream the
+// existing compressed bytes into the PDF without decoding or recompressing it.
+private fun File.pdfImage(pdf: PDDocument): PDImageXObject {
+    val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    inputStream().use { BitmapFactory.decodeStream(it,null,info) }
+    check(info.outWidth > 0 && info.outHeight > 0) { "Cannot read the saved page image" }
+    return inputStream().use {
+        PDImageXObject(pdf,it,COSName.DCT_DECODE,info.outWidth,info.outHeight,8,PDDeviceRGB.INSTANCE)
+    }
+}
+
 fun export(context: Context, scan: Scan, current: Page, format: Format, out: OutputStream) {
     when (format) {
-        Format.TEXT, Format.MAYEK_TEXT -> out.write(scan.pages.joinToString("\n\n") { format.pageText(it) }.toByteArray())
+        Format.TEXT, Format.MAYEK_TEXT -> {
+            val writer = out.bufferedWriter(Charsets.UTF_8)
+            scan.pages.forEachIndexed { i, page ->
+                if (i > 0) writer.write("\n\n")
+                writer.write(format.pageText(page))
+            }
+            writer.flush()
+        }
         Format.JPEG -> context.photo(current.id).inputStream().use { it.copyTo(out) }
         Format.PDF, Format.MAYEK_PDF -> {
             PDFBoxResourceLoader.init(context.applicationContext)
-            PDDocument().use { pdf ->
+            // Keep long scans from retaining the entire PDF in the Java heap.
+            val memory = MemoryUsageSetting.setupMixed(8L * 1024 * 1024).setTempDir(context.cacheDir)
+            PDDocument(memory).use { pdf ->
                 fun font(name: String) = context.assets.open("$name.ttf").use { PDType0Font.load(pdf,it,true) }
                 val latin by lazy { font("latin") }
                 val bengali by lazy { font("bengali") }
                 val mayek by lazy {
-                    context.resources.openRawResource(R.font.mayek).use { PDType0Font.load(pdf,it,true) }
+                    context.mayekFont().use { PDType0Font.load(pdf,it,true) }
                 }
                 val glyphs = mutableMapOf<Char,PDType0Font?>()
                 fun fontFor(c: Char): PDType0Font? {
@@ -59,7 +88,7 @@ fun export(context: Context, scan: Scan, current: Page, format: Format, out: Out
                     return result
                 }
                 for (page in scan.pages) {
-                    val image = context.photo(page.id).inputStream().use { JPEGFactory.createFromStream(pdf,it) }
+                    val image = context.photo(page.id).pdfImage(pdf)
                     val scale = 842f/maxOf(image.width,image.height)
                     val width = image.width*scale
                     val height = image.height*scale

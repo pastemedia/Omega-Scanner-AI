@@ -4,6 +4,32 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
 
+/** Accessed only on the main thread, including when the analysis result is delivered. */
+internal class AutoShutter {
+    private var stable = Stability()
+    private var resetAt = -1L
+
+    fun reset(now: Long) {
+        resetAt = now
+        stable = Stability()
+    }
+
+    fun isCurrent(start: Long, now: Long) = start > resetAt && now-start in 0L..450L
+
+    fun ready(points: List<Corner>?, start: Long, now: Long): Boolean {
+        if (!isCurrent(start,now)) {
+            stable = Stability()
+            return false
+        }
+        return stable.ready(points,start)
+    }
+}
+
+internal fun visibleOutline(xy: FloatArray, width: Int, height: Int): Boolean =
+    width > 0 && height > 0 && xy.size == 8 && xy.indices.all { i ->
+        xy[i] in 0f..(if (i % 2 == 0) width else height).toFloat()
+    }
+
 enum class CaptureHint(val message: String) {
     DARK("Add light or turn on the torch"),
     SOFT("Tap the text to focus"),

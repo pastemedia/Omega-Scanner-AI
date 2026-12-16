@@ -2,8 +2,9 @@ package org.scanai
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import org.opencv.android.Utils
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
@@ -20,6 +21,9 @@ fun decode(file: File, maxSide: Int = 2400): Bitmap {
     val side = max(options.outHeight, options.outWidth)
     require(side > 0) { "Unsupported image" }
     options.inJustDecodeBounds = false
+    // Keep wide-gamut photos in OpenCV's supported 4-byte format instead of RGBA_F16.
+    options.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+    options.inPreferredConfig = Bitmap.Config.ARGB_8888
     while (side/options.inSampleSize.coerceAtLeast(1) > maxSide*1.35)
         options.inSampleSize = options.inSampleSize.coerceAtLeast(1)*2
     val raw = requireNotNull(BitmapFactory.decodeFile(file.path, options))
@@ -52,18 +56,23 @@ fun detect(bitmap: Bitmap): List<Corner>? = withMats { mats ->
     val scale = min(1f,720f/max(bitmap.height,bitmap.width))
     val small = Bitmap.createScaledBitmap(bitmap,(bitmap.width*scale).roundToInt().coerceAtLeast(1),
         (bitmap.height*scale).roundToInt().coerceAtLeast(1),true)
+    val rgba = Mat().also { mats.add(it) }
+    try { Utils.bitmapToMat(small,rgba) } finally { if (small !== bitmap) small.recycle() }
     val gray = Mat().also { mats.add(it) }
-    try { Utils.bitmapToMat(small,gray) } finally { if (small !== bitmap) small.recycle() }
-    Imgproc.cvtColor(gray,gray,Imgproc.COLOR_RGBA2GRAY)
+    Imgproc.cvtColor(rgba,gray,Imgproc.COLOR_RGBA2GRAY)
+    rgba.release()
     pageOutline(gray)
 }
 
 fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap = withMats { mats ->
     require(validCrop(corners))
+    // Preserve independent ownership of the preview without a full-size JNI round trip.
+    if (filter == Filter.ORIGINAL && corners == frame)
+        return@withMats requireNotNull(image.copy(Bitmap.Config.ARGB_8888, false))
     fun mat() = Mat().also { mats.add(it) }
     val src = mat()
     Utils.bitmapToMat(image,src)
-    val dst = if (corners == frame) src else {
+    val warped = if (corners == frame) src else {
         val p = corners.map { Point(it.x.toDouble()*(image.width-1),it.y.toDouble()*(image.height-1)) }
         fun dist(i: Int,j: Int) = hypot(p[i].x-p[j].x,p[i].y-p[j].y)
         val w = (1+max(dist(0,1),dist(2,3))).coerceIn(2.0,2600.0).roundToInt()
@@ -76,7 +85,7 @@ fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap = with
             src.release()
         }
     }
-    enhance(dst,filter)
+    val dst = enhance(warped,filter,mat())
     val corrected = if (filter == Filter.SMART && dst.channels() != 4) straighten(dst) else null
     val output = corrected?.also { mats.add(it); dst.release() } ?: dst
     Bitmap.createBitmap(output.cols(),output.rows(),Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(output,it) }

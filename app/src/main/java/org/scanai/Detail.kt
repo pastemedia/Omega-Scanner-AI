@@ -23,7 +23,38 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 
-private enum class Panel { RENAME, DELETE, TEXT, EXPORT, MAYEK }
+private enum class Panel { RENAME, DELETE, EXPORT }
+
+// The scanner ViewModel retains one open review through rotation, including the
+// target of an in-flight OCR callback. Keep full page text out of saved bundles.
+internal class ReviewState {
+    var active by mutableStateOf<ReviewSession?>(null)
+        private set
+
+    fun open(page: Page, convert: Boolean = false) { active = ReviewSession(page, convert) }
+    fun close(session: ReviewSession) {
+        if (active === session) active = null
+    }
+}
+
+internal class ReviewSession(val page: Page, convert: Boolean) {
+    val draft = if (convert) MayekScript.convert(page.text) else null
+    val initial = if (convert) page.mayek ?: requireNotNull(draft).text else page.text
+    val edits = mutableStateOf(initial)
+    val result = mutableStateOf<Page?>(null)
+    val resultEdits = mutableStateOf("")
+    val comparing = mutableStateOf(false)
+    val language = mutableStateOf(Language.entries.firstOrNull { it.code == page.language } ?: Language.ENGLISH)
+    val editedResult get() = result.value?.text?.let { it != resultEdits.value } == true
+    val editedOriginal get() = edits.value != initial
+
+    fun receive(alternative: Page) {
+        if (alternative.id != page.id) return
+        result.value = alternative
+        resultEdits.value = alternative.text
+        comparing.value = true
+    }
+}
 
 @Composable
 fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
@@ -33,26 +64,35 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
     val page=pages.find { it.id==vm.current } ?: pages.firstOrNull() ?: return
     val index=pages.indexOf(page)
     val issues=remember(page) { uncertainLines(page.text,page.boxes).size }
-    var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
-    var format by rememberSaveable { mutableStateOf(Format.PDF) }
-    val hasMayek = pages.any { it.mayek != null }
-    val stale = pages.filter { it.mayekNeedsReview }.map { it.position+1 }
+    var panel by rememberSaveable(page.id) { mutableStateOf<Panel?>(null) }
+    var format by rememberSaveable(page.id) { mutableStateOf(Format.PDF) }
+    var pendingPage by rememberSaveable(doc.id) { mutableStateOf<String?>(null) }
+    var pendingFormat by rememberSaveable(doc.id) { mutableStateOf<Format?>(null) }
+    val hasMayek = remember(pages) { pages.any { it.mayek != null } }
+    val stale = remember(pages) { pages.filter { it.mayekNeedsReview }.map { it.position+1 } }
     val canConvert = remember(page) { page.mayek != null || MayekScript.hasSource(page.text) }
     LaunchedEffect(vm.reviewMayekId,page.id) {
+        vm.review.active?.takeIf { it.page.id != page.id }?.let(vm.review::close)
         if (vm.reviewMayekId==page.id && canConvert) {
             vm.reviewMayekId=null
-            panel=Panel.MAYEK
+            vm.review.open(page,convert=true)
         }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val requested = pendingFormat
+        val original = pages.find { it.id == pendingPage }
+        pendingFormat = null
+        pendingPage = null
         if (result.resultCode == android.app.Activity.RESULT_OK) result.data?.data?.let { uri ->
-            vm.output(scan,page,format,uri) {}
+            if (requested == null || original == null || (requested.converted && (!hasMayek || stale.isNotEmpty()))) {
+                vm.message = "The scan changed. Review it and export again."
+            } else vm.output(scan,original,requested,uri) {}
         }
     }
-    fun share(file: File) {
+    fun share(file: File, selected: Format) {
         val uri=FileProvider.getUriForFile(context,"org.scanai.files",file)
         val intent=Intent(Intent.ACTION_SEND).apply {
-            type=format.mime
+            type=selected.mime
             putExtra(Intent.EXTRA_STREAM,uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -86,7 +126,7 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             if (pages.size>1) TextButton(enabled=index<pages.lastIndex,onClick={vm.move(scan,index,index+1)}) { Text("Move right") }
         }
         if (canConvert) {
-            TextButton(onClick={panel=Panel.MAYEK},modifier=Modifier.align(Alignment.CenterHorizontally)) {
+            TextButton(onClick={vm.review.open(page,convert=true)},modifier=Modifier.align(Alignment.CenterHorizontally)) {
                 Text(when {
                     page.mayekNeedsReview -> "Check Meitei Mayek · source changed"
                     page.mayek!=null -> "View Meitei Mayek"
@@ -95,10 +135,15 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            FilledTonalButton(onClick={panel=Panel.TEXT},modifier=Modifier.weight(1f)) { Text(if (issues>0) "Review ($issues)" else "Edit text") }
+            FilledTonalButton(onClick={vm.review.open(page)},modifier=Modifier.weight(1f)) { Text(if (issues>0) "Review ($issues)" else "Edit text") }
             FilledTonalButton(onClick={format=Format.PDF; panel=Panel.EXPORT},modifier=Modifier.weight(1f)) { Text("Export") }
         }
         ScanButtons("Add page",camera,pick)
+    }
+    vm.review.active?.takeIf { it.page.id == page.id }?.let { session ->
+        val closeReview = { vm.review.close(session) }
+        if (session.draft != null) MayekReview(vm,session,closeReview)
+        else ReviewText(vm,session,closeReview)
     }
     when (panel) {
         Panel.RENAME -> {
@@ -122,8 +167,6 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
                 if (pages.size>1) TextButton(onClick={vm.remove(scan,page);close()}) { Text("Delete page ${index+1}") }
                 TextButton(onClick={vm.remove(scan,null);close()}) { Text("Delete document",color=MaterialTheme.colorScheme.error) }
             } },dismissButton={TextButton(onClick=::close){Text("Cancel")}})
-        Panel.MAYEK -> MayekReview(vm,page,::close)
-        Panel.TEXT -> ReviewText(vm,page,::close)
         Panel.EXPORT -> AlertDialog(onDismissRequest=::close,title={Text("Export scan")},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Format.entries.filter { !it.converted || hasMayek }.forEach { f ->
@@ -149,16 +192,19 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
                 if (format!=Format.JPEG && pages.any { it.text.isBlank() && (!format.converted || it.mayek==null) })
                     Text("Some pages have no recognized text.",color=MaterialTheme.colorScheme.error)
             }
-        },confirmButton={TextButton(enabled=!format.converted || stale.isEmpty(),onClick={
+        },confirmButton={TextButton(enabled=!format.converted || (hasMayek && stale.isEmpty()),onClick={
+            pendingPage=page.id
+            pendingFormat=format
             close()
             save.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type=format.mime
                 putExtra(Intent.EXTRA_TITLE,format.fileName(doc.title))
             })
-        }) { Text("Save as…") }},dismissButton={TextButton(enabled=!format.converted || stale.isEmpty(),onClick={
+        }) { Text("Save as…") }},dismissButton={TextButton(enabled=!format.converted || (hasMayek && stale.isEmpty()),onClick={
+            val selected = format
             close()
-            vm.output(scan,page,format,null,::share)
+            vm.output(scan,page,selected,null) { share(it,selected) }
         }) { Text("Share") }})
         null -> Unit
     }

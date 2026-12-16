@@ -23,20 +23,60 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.doOnLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.concurrent.Executors
+
+private data class PageFrame(
+    val points: List<Corner>,
+    val sensor: FloatArray,
+    val hint: CaptureHint?
+)
+
+// The use cases share a viewport, but their pixel dimensions and crop offsets can differ.
+private fun analyzePage(proxy: ImageProxy): PageFrame? {
+    val plane = proxy.planes.first()
+    val rect = proxy.cropRect
+    val w = rect.width()
+    val h = rect.height()
+    val direct = plane.pixelStride == 1 && plane.buffer.isDirect
+    val y = plane.buffer.duplicate()
+    if (direct) y.position(y.position() + rect.top*plane.rowStride + rect.left)
+    val points = if (direct) {
+        detectLuma(y,plane.rowStride,w,h)
+    } else {
+        val image = proxy.toBitmap()
+        try {
+            val cropped = android.graphics.Bitmap.createBitmap(image,rect.left,rect.top,w,h)
+            try { detect(cropped) } finally { if (cropped !== image) cropped.recycle() }
+        } finally { image.recycle() }
+    } ?: return null
+    val inverse = Matrix()
+    if (!proxy.imageInfo.sensorToBufferTransformMatrix.invert(inverse)) return null
+    val sensor = FloatArray(8) { i ->
+        if (i%2==0) rect.left + points[i/2].x*(w-1) else rect.top + points[i/2].y*(h-1)
+    }
+    inverse.mapPoints(sensor)
+    val hint = if (direct) qualityHint(y,plane.rowStride,w,h,points) else null
+    return PageFrame(points,sensor,hint)
+}
 
 @Composable
 fun CameraScreen(model: ScannerModel) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val view = remember { PreviewView(context).apply {
+    val view = remember(context,owner) { PreviewView(context).apply {
         implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         scaleType = PreviewView.ScaleType.FIT_CENTER
         setBackgroundColor(AndroidColor.BLACK)
     } }
-    val capture = remember { ImageCapture.Builder().build() }
+    val capture = remember(view) { ImageCapture.Builder().build() }
+    val shutter = remember(view) { AutoShutter() }
+    var active by remember(view) { mutableStateOf(true) }
     val main = remember { ContextCompat.getMainExecutor(context) }
     var automatic by remember { mutableStateOf(true) }
     var detected by remember { mutableStateOf(false) }
@@ -45,105 +85,129 @@ fun CameraScreen(model: ScannerModel) {
     var bound by remember { mutableStateOf<Camera?>(null) }
     var torch by remember { mutableStateOf(false) }
     var autoAvailable by remember { mutableStateOf(true) }
-    var ready by remember { mutableStateOf(false) }
-    var taking by remember { mutableStateOf(false) }
+    var streaming by remember(view) { mutableStateOf(false) }
+    var taking by remember(view) { mutableStateOf(false) }
 
-    fun shoot() {
-        if (!ready || taking || !model.camera || !view.isAttachedToWindow) return
-        taking = true
-        val file = File(context.cacheDir,"capture-${System.nanoTime()}.jpg")
-        capture.targetRotation = view.display.rotation
-        capture.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),main,
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    if (model.camera) model.capture(file) else file.delete()
-                }
-                override fun onError(exception: ImageCaptureException) {
-                    file.delete()
-                    taking = false
-                    model.message = "Capture failed. Please try again."
-                }
-            })
+    fun reset() {
+        shutter.reset(SystemClock.elapsedRealtime())
+        detected = false
+        outline = null
+        hint = null
     }
 
-    DisposableEffect(owner) {
+    fun live() = active && model.camera && model.busy == null && streaming && !taking &&
+        view.isAttachedToWindow && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    fun shoot() {
+        if (!live()) return
+        val display = view.display ?: return
+        taking = true
+        reset()
+        val file = File(context.cacheDir,"capture-${System.nanoTime()}.jpg")
+        fun failed() {
+            file.delete()
+            if (!active || !model.camera) return
+            taking = false
+            automatic = false
+            model.message = "Capture failed. Tap the shutter to retry."
+        }
+        try {
+            capture.targetRotation = display.rotation
+            capture.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),main,
+                object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                        // A previous session may finish after cancellation and immediate reopening.
+                        if (active && model.camera && model.busy == null) model.capture(file)
+                        else {
+                            file.delete()
+                            if (active) taking = false
+                        }
+                    }
+                    override fun onError(exception: ImageCaptureException) = failed()
+                })
+        } catch (_: RuntimeException) { failed() }
+    }
+
+    DisposableEffect(view) {
         val provider = ProcessCameraProvider.getInstance(context)
         val executor = Executors.newSingleThreadExecutor()
-        var active = true
         val preview = Preview.Builder().build()
         val analysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-        provider.addListener({
-            if (active) try {
-                val camera = provider.get()
-                preview.setSurfaceProvider(view.surfaceProvider)
-                val stable = Stability()
-                var last = 0L
-                analysis.setAnalyzer(executor) { proxy ->
-                    try {
+        val streamObserver = Observer<PreviewView.StreamState> {
+            streaming = it == PreviewView.StreamState.STREAMING
+            reset()
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_RESUME) reset()
+        }
+        view.previewStreamState.observe(owner,streamObserver)
+        owner.lifecycle.addObserver(lifecycleObserver)
+        var last = 0L
+        analysis.setAnalyzer(executor) { proxy ->
+            try {
+                val start = SystemClock.elapsedRealtime()
+                if (start-last >= 155) {
+                    last = start
+                    val frame = try { analyzePage(proxy) } catch (_: RuntimeException) { null }
+                    main.execute {
+                        if (!live()) return@execute
                         val now = SystemClock.elapsedRealtime()
-                        if (now-last >= 155) {
-                            last=now
-                            val plane = proxy.planes.first()
-                            val w = proxy.width
-                            val h = proxy.height
-                            val direct = plane.pixelStride==1 && plane.buffer.isDirect
-                            val points = runCatching {
-                                if (direct) detectLuma(plane.buffer,plane.rowStride,w,h)
-                                else {
-                                    val bitmap = proxy.toBitmap()
-                                    try { detect(bitmap) } finally { bitmap.recycle() }
-                                }
-                            }.getOrNull()
-                            val issue = if (points!=null && direct)
-                                qualityHint(plane.buffer,plane.rowStride,w,h,points) else null
-                            val sensor = points?.let {
-                                val locations=FloatArray(8) { i ->
-                                    if (i%2==0) it[i/2].x*w else it[i/2].y*h
-                                }
-                                val inverse=Matrix()
-                                if (proxy.imageInfo.sensorToBufferTransformMatrix.invert(inverse)) {
-                                    inverse.mapPoints(locations)
-                                    locations
-                                } else null
-                            }
-                            val settled = stable.ready(if (issue==null) points else null,now)
-                            main.execute {
-                                if (active) {
-                                    detected = points!=null
-                                    hint = issue
-                                    outline = sensor?.let { xy ->
-                                        view.sensorToViewTransform?.let { matrix ->
-                                            matrix.mapPoints(xy)
-                                            xy
-                                        }
-                                    }
-                                    if (automatic && settled) shoot()
-                                }
-                            }
+                        val mapped = frame?.sensor?.takeIf { xy ->
+                            val matrix = view.sensorToViewTransform ?: return@takeIf false
+                            matrix.mapPoints(xy)
+                            visibleOutline(xy,view.width,view.height) && shutter.isCurrent(start,now)
                         }
-                    } finally { proxy.close() }
+                        outline = mapped
+                        detected = mapped != null
+                        hint = if (detected) frame?.hint else null
+                        val accepted = if (detected && hint == null && automatic) frame?.points else null
+                        if (shutter.ready(accepted,start,now)) shoot()
+                    }
                 }
-                bound = try {
-                    camera.bindToLifecycle(owner,CameraSelector.DEFAULT_BACK_CAMERA,preview,capture,analysis)
-                } catch (_: IllegalArgumentException) {
-                    autoAvailable=false
-                    automatic=false
-                    model.message="Use the shutter to capture on this device."
-                    camera.bindToLifecycle(owner,CameraSelector.DEFAULT_BACK_CAMERA,preview,capture)
+            } finally { proxy.close() }
+        }
+        provider.addListener({
+            if (active) view.doOnLayout {
+                if (!active || !model.camera) return@doOnLayout
+                try {
+                    val camera = provider.get()
+                    preview.setSurfaceProvider(view.surfaceProvider)
+                    fun bind(withAnalysis: Boolean): Camera {
+                        val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(capture)
+                        if (withAnalysis) group.addUseCase(analysis)
+                        view.viewPort?.let { group.setViewPort(it) }
+                        return camera.bindToLifecycle(owner,CameraSelector.DEFAULT_BACK_CAMERA,group.build())
+                    }
+                    bound = try {
+                        bind(true)
+                    } catch (_: IllegalArgumentException) {
+                        analysis.clearAnalyzer()
+                        autoAvailable = false
+                        automatic = false
+                        model.message = "Use the shutter to capture on this device."
+                        bind(false)
+                    }
+                } catch (_: Exception) {
+                    model.camera = false
+                    model.message = "Camera unavailable. Try importing a photo."
                 }
-                ready = true
-            } catch (e: Exception) {
-                model.camera=false
-                model.message="Camera unavailable. Try importing a photo."
             }
         },main)
         onDispose {
-            active=false
+            active = false
+            view.previewStreamState.removeObserver(streamObserver)
+            owner.lifecycle.removeObserver(lifecycleObserver)
             analysis.clearAnalyzer()
             if (provider.isDone) runCatching { provider.get().unbind(preview,capture,analysis) }
             executor.shutdown()
         }
+    }
+    DisposableEffect(bound) {
+        val state = bound?.cameraInfo?.torchState
+        val observer = Observer<Int> { torch = it == TorchState.ON }
+        state?.observe(owner,observer)
+        onDispose { state?.removeObserver(observer) }
     }
     Column(Modifier.fillMaxSize().background(Color.Black), horizontalAlignment=Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment=Alignment.CenterVertically) {
@@ -152,18 +216,21 @@ fun CameraScreen(model: ScannerModel) {
             if (bound?.cameraInfo?.hasFlashUnit()==true) {
                 TextButton(onClick={
                     val camera=bound ?: return@TextButton
-                    torch=!torch
-                    camera.cameraControl.enableTorch(torch)
+                    if (!live()) return@TextButton
+                    reset()
+                    camera.cameraControl.enableTorch(!torch)
                 }) { Text(if(torch) "Torch off" else "Torch on",color=Color.White) }
             }
             Text("Auto  ",color=Color.White)
-            Switch(automatic,{ automatic=it },enabled=autoAvailable)
+            Switch(automatic,{ reset(); automatic=it },enabled=autoAvailable && !taking)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory={view},modifier=Modifier.fillMaxSize())
             Canvas(Modifier.fillMaxSize().pointerInput(bound) {
                 detectTapGestures { tap ->
+                    if (!live()) return@detectTapGestures
                     val point=view.meteringPointFactory.createPoint(tap.x,tap.y)
+                    reset()
                     bound?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
                 }
             }) {
@@ -187,7 +254,7 @@ fun CameraScreen(model: ScannerModel) {
             detected -> "Page detected"
             else -> "Fit all four edges in the frame"
         },color=Color.White,modifier=Modifier.padding(12.dp))
-        Button(enabled=ready && !taking,onClick={ shoot() },modifier=Modifier.padding(bottom=20.dp).height(60.dp)) {
+        Button(enabled=streaming && !taking,onClick={ shoot() },modifier=Modifier.padding(bottom=20.dp).height(60.dp)) {
             Text("Capture page")
         }
     }

@@ -56,6 +56,12 @@ class OfflineTest {
                     app.photo(page.id).outputStream().use { image.compress(Bitmap.CompressFormat.JPEG,94,it) }
                 } finally { image.recycle() }
             }
+            app.assets.open("models.sha256").bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    val path = line.substringAfter("  ")
+                    assertEquals(path,line.substringBefore("  "),java.io.File(app.noBackupFilesDir,path).sha256())
+                }
+            }
             val scan=Scan(Document("test","Test"),pages)
             val data=ByteArrayOutputStream()
             export(app,scan,pages.first(),Format.PDF,data)

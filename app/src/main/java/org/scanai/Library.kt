@@ -31,19 +31,52 @@ data class Scan(
     @Embedded val doc: Document,
     @Relation(parentColumn = "id", entityColumn = "documentId") val entries: List<Page>
 ) {
-    val pages get() = entries.sortedBy { it.position }
+    @Ignore val pages = entries.sortedBy { it.position }
     fun matches(q: String) = doc.title.contains(q, true) || doc.folder.contains(q, true) ||
         entries.any { it.text.contains(q, true) || it.mayek?.contains(q, true)==true }
 }
 
+// Loading a thumbnail must not materialize the text and line boxes of every page.
+data class ScanSummary(@Embedded val doc: Document, val firstPageId: String, val pageCount: Int)
+
 @Dao
 interface Library {
-    @Transaction @Query("SELECT * FROM Document ORDER BY modified DESC")
-    fun all(): Flow<List<Scan>>
-    @Upsert suspend fun save(doc: Document)
-    @Upsert suspend fun save(pages: List<Page>)
+    @Query("""SELECT d.*, (SELECT id FROM Page WHERE documentId=d.id ORDER BY position,id LIMIT 1) AS firstPageId,
+              (SELECT COUNT(*) FROM Page WHERE documentId=d.id) AS pageCount
+              FROM Document d WHERE EXISTS (SELECT 1 FROM Page WHERE documentId=d.id)
+              ORDER BY d.modified DESC""")
+    fun summaries(): Flow<List<ScanSummary>>
+
+    // instr treats % and _ literally. The three OCR scripts only need ASCII case folding.
+    @Query("""SELECT DISTINCT documentId FROM Page WHERE instr(lower(text),lower(:term)) > 0
+            OR instr(lower(mayek),lower(:term)) > 0""")
+    fun matchingPages(term: String): Flow<List<String>>
+
+    @Transaction @Query("SELECT * FROM Document WHERE id=:id")
+    fun watch(id: String): Flow<Scan?>
+
+    @Query("SELECT id FROM Page WHERE documentId=:id ORDER BY position,id")
+    suspend fun orderedIds(id: String): List<String>
+    @Query("SELECT COALESCE(MAX(position)+1,0) FROM Page WHERE documentId=:id")
+    suspend fun nextPosition(id: String): Int
+    @Insert suspend fun insert(doc: Document)
+    @Insert suspend fun insert(page: Page)
+    @Update suspend fun rename(doc: Document): Int
     @Query("UPDATE Document SET modified=:time WHERE id=:id")
-    suspend fun touch(id: String, time: Long)
+    suspend fun touch(id: String, time: Long): Int
+
+    // Only update the fields being edited. A previous UI snapshot can have a stale
+    // position or conversion by the time the next transaction starts.
+    @Query("""UPDATE Page SET text=:value, boxes=:boxes, language=:language,
+        mayekNeedsReview=CASE WHEN mayek IS NOT NULL AND text!=:value THEN 1 ELSE mayekNeedsReview END
+        WHERE id=:id""")
+    suspend fun updateText(id: String, value: String, boxes: String, language: String): Int
+    @Query("UPDATE Page SET mayek=:value, mayekNeedsReview=0 WHERE id=:id AND text=:source")
+    suspend fun updateMayek(id: String, source: String, value: String?): Int
+    @Query("UPDATE Page SET position=:position WHERE id=:id")
+    suspend fun setPosition(id: String, position: Int)
+    @Query("UPDATE Page SET position=position-1 WHERE documentId=:id AND position>:after")
+    suspend fun shiftLeft(id: String, after: Int)
     @Delete suspend fun delete(page: Page)
     @Delete suspend fun delete(doc: Document)
 }

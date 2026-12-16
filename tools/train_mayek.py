@@ -127,8 +127,7 @@ def train(name, spec, rate, iterations):
     target = Path("tessdata" if name == "quick" else "accurate/tessdata")
     target.mkdir(parents=True)
     model = target / "mni.traineddata"
-    quantize = ["--convert_to_int"] if name == "quick" else []
-    subprocess.run(["lstmtraining", "--stop_training", *quantize, "--traineddata", starter,
+    subprocess.run(["lstmtraining", "--stop_training", "--convert_to_int", "--traineddata", starter,
                     "--continue_from", name + "_checkpoint", "--model_output", str(model)], check=True)
     subprocess.run(["lstmeval", "--model", str(model), "--eval_listfile", "validation.list",
                     "--verbosity", "0"], check=True)

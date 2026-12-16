@@ -64,5 +64,9 @@ class Stability {
     }
 }
 
-fun safeName(name: String) = name.map { if (it.isLetterOrDigit() || it in " -_") it else '_' }
+// Keep dependent vowels and other combining signs in Bengali and Mayek titles.
+fun safeName(name: String) = name.map {
+    if (it.isLetterOrDigit() || it in " -_" || it.category == CharCategory.NON_SPACING_MARK ||
+        it.category == CharCategory.COMBINING_SPACING_MARK) it else '_'
+}
     .joinToString("").trim().take(60).ifBlank { "Scan" }

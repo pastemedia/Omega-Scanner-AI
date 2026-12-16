@@ -25,7 +25,16 @@ data class Draft(val image: Bitmap, val corners: List<Corner>, val filter: Filte
 class ScannerModel(val app: Application) : AndroidViewModel(app) {
     private val db = Room.databaseBuilder(app,DatabaseStore::class.java,"library.db").addMigrations(addMayek).build()
     private val library = db.library()
-    val scans = library.all().stateIn(viewModelScope,SharingStarted.Eagerly, emptyList())
+    internal val review = ReviewState()
+    val summaries = library.summaries()
+    fun scan(id: String) = library.watch(id)
+    fun matchingPages(term: String) = flow {
+        if (term.isEmpty()) emit(emptySet())
+        else {
+            delay(150)
+            emitAll(library.matchingPages(term).map { it.toSet() })
+        }
+    }
     var selected by mutableStateOf<String?>(null)
     var reviewMayekId by mutableStateOf<String?>(null)
     var current by mutableStateOf<String?>(null)
@@ -101,56 +110,69 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
 
     fun commit(d: Draft) = task(if (d.manipuri) "Reading Manipuri in Bengali script" else "Reading ${d.language.label} text") {
         val bitmap = requireNotNull(d.result)
-        val existing = scans.value.find { it.doc.id==selected }
-        val doc = existing?.doc ?: Document(UUID.randomUUID().toString(),
+        val existing = selected
+        val docId = existing ?: UUID.randomUUID().toString()
+        val doc = if (existing != null) null else Document(docId,
             LocalDateTime.now().format(DateTimeFormatter.ofPattern("'Scan' · d MMM yyyy HHmmss")),folder)
         val id = UUID.randomUUID().toString()
         val file = app.photo(id)
+        var committed = false
         try {
             releaseJob?.cancel()
             val ocr = try {
                 withContext(Dispatchers.IO) {
                     file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,94,it)) }
-                    val precise = if (d.manipuri) try {
-                        OfflineReader.precise(app,bitmap,Language.BENGALI)
-                    } catch (_: Exception) { null } else null
-                    precise?.takeIf { it.text.isNotBlank() } ?: try {
-                        OfflineReader.read(app,bitmap,d.language)
+                    try {
+                        if (d.manipuri) OfflineReader.readManipuri(app,bitmap)
+                        else OfflineReader.read(app,bitmap,d.language)
                     } catch (_: Exception) { null }
                 }
             } finally { releaseAfterBatch() }
-            val page = Page(id,doc.id,existing?.entries?.size ?: 0,d.language.code,ocr?.text.orEmpty(),ocr?.boxes.orEmpty())
-            db.withTransaction {
-                library.save(doc.copy(modified=System.currentTimeMillis()))
-                library.save(listOf(page))
+            val text = ocr?.text.orEmpty()
+            // Once the transaction starts, do not let cancellation separate a committed
+            // row from its JPEG. Cancellation during OCR still cleans up the file.
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    if (doc != null) library.insert(doc)
+                    else check(library.touch(docId,System.currentTimeMillis()) == 1) { "Document was removed" }
+                    library.insert(Page(id,docId,library.nextPosition(docId),d.language.code,text,ocr?.boxes.orEmpty()))
+                }
+                committed = true
             }
             language = d.language
             manipuri = d.manipuri
-            selected = doc.id
+            selected = docId
             current = id
             draft = null
-            if (d.manipuri && MayekScript.hasSource(page.text)) reviewMayekId=id
+            if (d.manipuri && MayekScript.hasSource(text)) reviewMayekId=id
             else if (ocr==null) message = "Image saved. Text recognition failed. Retry from the text editor."
-            else if (page.text.isBlank()) message = "Image saved. No text found."
+            else if (text.isBlank()) message = "Image saved. No text found."
             else if (d.manipuri) message = "No Bengali script found. Check the recognized text."
-        } catch (e: Exception) {
-            if (e !is CancellationException) file.delete()
-            throw e
+        } finally {
+            if (!committed) file.delete()
         }
     }
 
     fun rename(doc: Document) = task("Saving") {
-        library.save(doc.copy(modified=System.currentTimeMillis()))
+        check(library.rename(doc.copy(modified=System.currentTimeMillis())) == 1) { "Document was removed" }
         folder = doc.folder
     }
 
-    fun update(page: Page) = task("Saving text") { library.save(listOf(page)) }
-
-    fun saveMayek(page: Page, text: String?) = task("Saving Meitei Mayek") {
+    fun update(page: Page, onSaved: () -> Unit) = task("Saving text") {
         db.withTransaction {
-            library.save(listOf(page.withMayek(text)))
+            check(library.updateText(page.id,page.text,page.boxes,page.language) == 1) { "Page was removed" }
             library.touch(page.documentId,System.currentTimeMillis())
         }
+        onSaved()
+    }
+
+    fun saveMayek(page: Page, text: String?, onSaved: () -> Unit) = task("Saving Meitei Mayek") {
+        db.withTransaction {
+            val draft = text?.takeIf { it.isNotBlank() }
+            check(library.updateMayek(page.id,page.text,draft) == 1) { "Page changed. Check the source text." }
+            library.touch(page.documentId,System.currentTimeMillis())
+        }
+        onSaved()
         message=if (text.isNullOrBlank()) "Conversion removed" else "Meitei Mayek saved separately"
     }
 
@@ -167,38 +189,55 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun move(scan: Scan, from: Int, to: Int) = task("Reordering") {
-        val pages = scan.pages.toMutableList()
-        pages.add(to,pages.removeAt(from))
-        library.save(pages.mapIndexed { i,p -> p.copy(position=i) })
+        val sourceId = scan.pages[from].id
+        val targetId = scan.pages[to].id
+        db.withTransaction {
+            val ids = library.orderedIds(scan.doc.id).toMutableList()
+            val start = ids.indexOf(sourceId)
+            val end = ids.indexOf(targetId)
+            check(start >= 0 && end >= 0) { "Page order changed" }
+            ids.add(end,ids.removeAt(start))
+            for (i in minOf(start,end)..maxOf(start,end)) library.setPosition(ids[i],i)
+            library.touch(scan.doc.id,System.currentTimeMillis())
+        }
     }
 
     fun remove(scan: Scan, page: Page?) = task("Deleting") {
-        val keep = scan.pages.filter { page!=null && it.id!=page.id }
-        db.withTransaction {
-            if (keep.isEmpty()) library.delete(scan.doc)
-            else {
-                library.delete(requireNotNull(page))
-                library.save(keep.mapIndexed { i,p -> p.copy(position=i) })
+        val docId = scan.doc.id
+        val keep = withContext(Dispatchers.IO + NonCancellable) {
+            val ids = db.withTransaction {
+                val all = library.orderedIds(docId)
+                if (page == null || all.size == 1 && all.first() == page.id) {
+                    library.delete(scan.doc)
+                } else {
+                    val index = all.indexOf(page.id)
+                    check(index >= 0) { "Page was removed" }
+                    library.delete(page)
+                    library.shiftLeft(docId,index)
+                    library.touch(docId,System.currentTimeMillis())
+                }
+                all
             }
+            for (id in ids) if (page == null || page.id == id) app.photo(id).delete()
+            if (page == null) emptyList() else ids.filterNot { it == page.id }
         }
         if (keep.isEmpty()) selected=null
-        current=keep.firstOrNull()?.id
-        withContext(Dispatchers.IO) {
-            scan.pages.filter { it !in keep }.forEach { app.photo(it.id).delete() }
-        }
+        current=keep.firstOrNull()
     }
 
     fun output(scan: Scan,page: Page,format: Format,uri: Uri?,share: (File)->Unit) = task("Exporting") {
         val target = withContext(Dispatchers.IO) {
             val dir = File(app.cacheDir,"exports/${UUID.randomUUID()}").apply { mkdirs() }
             val file = File(dir,format.fileName(scan.doc.title))
+            var readyToShare = false
             try {
                 file.outputStream().use { export(app,scan,page,format,it) }
                 if (uri!=null) requireNotNull(app.contentResolver.openOutputStream(uri,"wt")).use { out ->
                     file.inputStream().use { it.copyTo(out) }
                 }
+                readyToShare = uri == null
                 file
-            } finally { if (uri!=null) dir.deleteRecursively() }
+            } finally { if (!readyToShare) dir.deleteRecursively() }
         }
         if (uri==null) share(target) else message="Saved ${target.name}"
     }

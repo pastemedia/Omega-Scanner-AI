@@ -14,6 +14,7 @@ interface Recognizer {
 object OfflineReader : Recognizer {
     private var engine: TessBaseAPI? = null
     private var key: String? = null
+    private var models: ModelStore? = null
 
     @Synchronized
     fun release() {
@@ -28,15 +29,9 @@ object OfflineReader : Recognizer {
         if (key == path) engine?.let { return it }
         release()
         val base = context.noBackupFilesDir
-        val model = File(base,path)
-        if (!model.isFile) {
-            model.parentFile!!.mkdirs()
-            val tmp = File.createTempFile("model",".tmp",base)
-            try {
-                context.assets.open(path).use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                check(tmp.renameTo(model)) { "Could not install text model" }
-            } finally { tmp.delete() }
-        }
+        val assets = context.applicationContext.assets
+        val store = models ?: ModelStore(base) { assets.open(it) }.also { models = it }
+        store.ensure(path)
         val tess = TessBaseAPI()
         try {
             check(tess.init(File(base,prefix).absolutePath,language.code,TessBaseAPI.OEM_LSTM_ONLY)) {
@@ -97,7 +92,25 @@ object OfflineReader : Recognizer {
         val tess = getEngine(context,language,true)
         val first = recognize(tess,image,layout(language))
         if (!retry(first,image)) return first
-        return first.choose(retryRead(tess,image,language,first,alternate = true),language)
+        return try {
+            first.choose(retryRead(tess,image,language,first,alternate = true),language)
+        } catch (_: Exception) {
+            release()
+            first
+        }
+    }
+
+    // Conversion starts with the Bengali deep model. A blank page must not run it twice.
+    @Synchronized
+    fun readManipuri(context: Context, image: Bitmap): Recognition {
+        val deep = try {
+            precise(context,image,Language.BENGALI)
+        } catch (_: Exception) {
+            release()
+            null
+        }
+        if (deep != null && deep.text.isNotBlank()) return deep
+        return recognize(getEngine(context,Language.BENGALI,false),image,layout(Language.BENGALI))
     }
 
     private fun recognize(tess: TessBaseAPI, image: Bitmap, layout: Int): Recognition {

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import org.opencv.android.OpenCVLoader
 import java.text.DateFormat
@@ -65,8 +66,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun App(vm: ScannerModel) {
-    val scans by vm.scans.collectAsState()
-    val scan = scans.find { it.doc.id==vm.selected }
+    val selected = vm.selected
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) vm.camera=true else vm.message="Allow camera access in Settings or import an image."
@@ -93,8 +93,12 @@ private fun App(vm: ScannerModel) {
     when {
         draft!=null -> Editor(vm,draft,::back)
         vm.camera -> CameraScreen(vm)
-        scan!=null -> Detail(vm,scan,camera,importImage)
-        else -> LibraryScreen(vm,scans,camera,importImage)
+        selected!=null -> key(selected) {
+            val scan by remember(selected) { vm.scan(selected) }.collectAsStateWithLifecycle(initialValue = null)
+            scan?.let { Detail(vm,it,camera,importImage) }
+                ?: Box(Modifier.fillMaxSize(), contentAlignment=Alignment.Center) { CircularProgressIndicator() }
+        }
+        else -> LibraryScreen(vm,camera,importImage)
     }
     vm.busy?.let { label ->
         Dialog(onDismissRequest={}) {
@@ -119,16 +123,20 @@ internal fun documentFont(value: String, mayek: Boolean = false): FontFamily {
 }
 
 @Composable
-fun SavedImage(page: Page, modifier: Modifier, size: Int = 220) {
+fun SavedImage(page: Page, modifier: Modifier, size: Int = 220) =
+    SavedImage(page.id, page.position, modifier, size)
+
+@Composable
+private fun SavedImage(id: String, position: Int, modifier: Modifier, size: Int = 220) {
     val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(null,page.id,size) {
-        value = null
-        value = withContext(Dispatchers.IO) {
-            runCatching { decode(context.photo(page.id),size).asImageBitmap() }.getOrNull()
+    var bitmap by remember(id,size) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(id,size) {
+        bitmap = withContext(Dispatchers.IO) {
+            try { decode(context.photo(id),size).asImageBitmap() } catch (_: Exception) { null }
         }
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center) {
-        bitmap?.let { Image(it,"Page ${page.position+1}",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
+        bitmap?.let { Image(it,"Page ${position+1}",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
     }
 }
 
@@ -173,13 +181,24 @@ private fun AboutScanAI(close: () -> Unit) {
 }
 
 @Composable
-private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pick: ()->Unit) {
+private fun LibraryScreen(vm: ScannerModel,camera: ()->Unit,pick: ()->Unit) {
     var about by rememberSaveable { mutableStateOf(false) }
     if (about) AboutScanAI { about = false }
     var query by rememberSaveable { mutableStateOf("") }
-    val folders = scans.map { it.doc.folder }.filter { it.isNotEmpty() }.distinct().sorted()
-    LaunchedEffect(folders) { if (vm.folder !in folders) vm.folder="" }
-    val documents = scans.filter { (vm.folder=="" || vm.folder==it.doc.folder) && it.matches(query.trim()) }
+    val loaded by vm.summaries.collectAsStateWithLifecycle(initialValue = null)
+    val scans = loaded.orEmpty()
+    val folders = remember(scans) { scans.map { it.doc.folder }.filter { it.isNotEmpty() }.distinct().sorted() }
+    LaunchedEffect(loaded,folders) { if (loaded != null && vm.folder !in folders) vm.folder="" }
+    val term = query.trim()
+    val hits = key(term) {
+        val ids by remember(term) { vm.matchingPages(term) }.collectAsStateWithLifecycle(initialValue = null)
+        ids
+    }
+    val documents = remember(scans, vm.folder, term, hits) {
+        scans.filter { (vm.folder.isEmpty() || vm.folder==it.doc.folder) &&
+            (term.isEmpty() || it.doc.title.contains(term,true) || it.doc.folder.contains(term,true) ||
+                hits?.contains(it.doc.id) == true) }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(20.dp),verticalAlignment=Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo),null,Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)))
@@ -205,7 +224,9 @@ private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pi
         if (documents.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(26.dp),
                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
-                if (scans.isEmpty()) {
+                if (loaded == null || term.isNotEmpty() && hits == null) {
+                    CircularProgressIndicator()
+                } else if (scans.isEmpty()) {
                     Canvas(Modifier.size(176.dp)) {
                         fun p(x: Float,y: Float) = androidx.compose.ui.geometry.Offset(size.width*x,size.height*y)
                         drawCircle(Color(0xFFDBEFE5))
@@ -224,14 +245,14 @@ private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pi
         } else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             item { Text("Documents  ·  ${documents.size}",fontWeight=FontWeight.SemiBold) }
             items(documents,key={it.doc.id}) { scan ->
-                Surface(onClick={ vm.selected=scan.doc.id; vm.current=scan.pages.first().id },
+                Surface(onClick={ vm.selected=scan.doc.id; vm.current=scan.firstPageId },
                     shape=RoundedCornerShape(18.dp)) {
                     Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        SavedImage(scan.pages.first(),Modifier.size(58.dp,76.dp).clip(RoundedCornerShape(6.dp)))
+                        SavedImage(scan.firstPageId,0,Modifier.size(58.dp,76.dp).clip(RoundedCornerShape(6.dp)))
                         Column(Modifier.weight(1f).padding(horizontal=14.dp)) {
                             Text(scan.doc.title,fontFamily=documentFont(scan.doc.title),
                                 fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
-                            Text("${scan.pages.size} page${if (scan.pages.size>1) "s" else ""} · ${DateFormat.getDateInstance().format(Date(scan.doc.modified))}",
+                            Text("${scan.pageCount} page${if (scan.pageCount>1) "s" else ""} · ${DateFormat.getDateInstance().format(Date(scan.doc.modified))}",
                                 fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
                             if (scan.doc.folder.isNotBlank()) Text(scan.doc.folder,fontFamily=documentFont(scan.doc.folder),
                                 fontSize=13.sp,color=MaterialTheme.colorScheme.primary)

@@ -49,13 +49,13 @@ private fun exposure(rgba: Mat): Exposure {
         percentile(differences, .5) / 1.65, saturated > samples * .35)
 }
 
-/** Enhance a rectified RGBA page in place. Keep RGB for stamps and handwritten marks. */
-fun enhance(dst: Mat, filter: Filter) {
-    if (filter == Filter.ORIGINAL) return
-    val scene = exposure(dst)
+/** Consume the rectified RGBA page. Caller owns both Mats and the result aliases one. */
+internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
+    if (filter == Filter.ORIGINAL) return page
+    val scene = exposure(page)
     val smart = filter == Filter.SMART
     // A dense photograph has no reliable paper reference. Keep its colors unchanged.
-    if (smart && (scene.colorful || scene.light < 65)) return
+    if (smart && (scene.colorful || scene.light < 65)) return page
     val color = smart || filter == Filter.COLOR
     val paper = Mat()
     val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(13.0, 13.0))
@@ -63,15 +63,18 @@ fun enhance(dst: Mat, filter: Filter) {
     try {
         // Closing fills gaps in the paper caused by ink. Work on a small, single-channel
         // image and apply the same illumination correction to every color channel.
-        val factor = minOf(.25, 448.0 / maxOf(dst.cols(), dst.rows()))
-        val small = Size(maxOf(1.0, dst.cols()*factor), maxOf(1.0, dst.rows()*factor))
-        Imgproc.resize(dst, paper, small, 0.0, 0.0, Imgproc.INTER_AREA)
+        val factor = minOf(.25, 448.0 / maxOf(page.cols(), page.rows()))
+        val small = Size(maxOf(1.0, page.cols()*factor), maxOf(1.0, page.rows()*factor))
+        Imgproc.resize(page, paper, small, 0.0, 0.0, Imgproc.INTER_AREA)
         Imgproc.cvtColor(paper, paper, Imgproc.COLOR_RGBA2GRAY)
         Imgproc.morphologyEx(paper, paper, Imgproc.MORPH_CLOSE, kernel)
         Imgproc.GaussianBlur(paper, paper, Size(7.0, 7.0), 1.5)
         // Limit amplification on large patches of dark ink and in deep shadows.
         Core.max(paper, Scalar.all(maxOf(72.0, scene.light * .39)), paper)
-        Imgproc.cvtColor(dst, dst, if (color) Imgproc.COLOR_RGBA2RGB else Imgproc.COLOR_RGBA2GRAY)
+        // In-place cvtColor first clones the entire RGBA input. Convert directly into
+        // the narrower output and release the input before expanding the paper map.
+        Imgproc.cvtColor(page, dst, if (color) Imgproc.COLOR_RGBA2RGB else Imgproc.COLOR_RGBA2GRAY)
+        page.release()
         if (scene.noise >= 3.5) {
             val sigma = (.50 + scene.noise * .025).coerceAtMost(.8)
             Imgproc.GaussianBlur(dst, dst, Size(3.0, 3.0), sigma)
@@ -96,6 +99,7 @@ fun enhance(dst: Mat, filter: Filter) {
             })
             Core.LUT(dst, curve, dst)
         }
+        return dst
     } finally {
         paper.release()
         kernel.release()

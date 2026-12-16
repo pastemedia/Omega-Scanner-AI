@@ -30,10 +30,10 @@ class MayekDeviceTest {
             val db=Room.databaseBuilder(app,DatabaseStore::class.java,name).addMigrations(addMayek).build()
             try {
                 val library=db.library()
-                val old=library.all().first().single().pages.single()
+                val old=requireNotNull(library.watch("doc").first()).pages.single()
                 assertEquals(Page("p","doc",0,"ben","মণিপুর","0,0,40,45"),old)
-                library.save(listOf(old.withMayek(MayekScript.convert(old.text).text)))
-                val saved=library.all().first().single()
+                library.updateMayek(old.id,old.text,MayekScript.convert(old.text).text)
+                val saved=requireNotNull(library.watch("doc").first())
                 assertTrue(saved.matches("ꯃꯅꯤꯄꯨꯔ"))
                 assertTrue(saved.matches("মণিপুর"))
             } finally { db.close() }

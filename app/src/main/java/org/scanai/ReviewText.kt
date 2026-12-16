@@ -4,6 +4,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,6 +37,8 @@ private fun markUncertain(indices: Set<Int>) = VisualTransformation { input ->
     TransformedText(highlighted, OffsetMapping.Identity)
 }
 
+private enum class ReviewAction { DISCARD, RETRY, SAVE_VISIBLE }
+
 @Composable
 fun ZoomPage(page: Page, modifier: Modifier) {
     var scale by remember(page.id) { mutableFloatStateOf(1f) }
@@ -61,53 +64,68 @@ fun ZoomPage(page: Page, modifier: Modifier) {
 }
 
 @Composable
-fun ReviewText(vm: ScannerModel, page: Page, close: ()->Unit) {
-    var originalText by remember(page) { mutableStateOf(page.text) }
-    var result by remember(page) { mutableStateOf<Page?>(null) }
-    var resultText by remember(page) { mutableStateOf("") }
-    var comparing by remember(page) { mutableStateOf(false) }
-    var lang by remember(page) { mutableStateOf(Language.entries.first { it.code==page.language }) }
+internal fun ReviewText(vm: ScannerModel, session: ReviewSession, close: ()->Unit) {
+    val page = session.page
+    var originalText by session.edits
+    val result by session.result
+    var resultText by session.resultEdits
+    var comparing by session.comparing
+    var lang by session.language
+    var confirm by remember { mutableStateOf<ReviewAction?>(null) }
     val current = if (comparing) result ?: page else page
     val text = if (comparing) resultText else originalText
     val directMayek = current.language == Language.MAYEK.code
+    val originalLines = remember(current) { current.text.lines() }
+    val initialFlags = remember(current) { uncertainLines(current.text,current.boxes) }
     val flagged = remember(current,text) {
-        uncertainLines(text,editedBoxes(current.text,text,current.boxes))
+        if (initialFlags.isEmpty() || text == current.text) initialFlags
+        else {
+            val lines = text.lines()
+            if (lines.size != originalLines.size) emptySet()
+            else initialFlags.filterTo(mutableSetOf()) { lines[it] == originalLines[it] }
+        }
     }
     val highlight = remember(flagged) { markUncertain(flagged) }
+    fun cancel() {
+        if (session.editedOriginal || session.editedResult) confirm = ReviewAction.DISCARD else close()
+    }
+    fun saveVisible() {
+        vm.update(page.revise(text,editedBoxes(current.text,text,current.boxes),current.language), close)
+    }
+    fun retry() { vm.reread(page,lang,session::receive) }
 
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+    Dialog(onDismissRequest=::cancel,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal=16.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    TextButton(onClick=close) { Text("Cancel") }
+                    TextButton(onClick=::cancel) { Text("Cancel") }
                     Spacer(Modifier.weight(1f))
                     Text("Review text",style=MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick={
-                        vm.update(page.revise(text,editedBoxes(current.text,text,current.boxes),current.language))
-                        close()
+                        val hiddenEdits = if (comparing) session.editedOriginal else session.editedResult
+                        if (hiddenEdits) confirm = ReviewAction.SAVE_VISIBLE else saveVisible()
                     }) { Text("Save") }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                     val showPhoto = maxHeight > 375.dp
-                    Column(Modifier.fillMaxSize()) {
+                    val compact = maxHeight < 250.dp
+                    val scroll = rememberScrollState()
+                    Column(if (compact) Modifier.fillMaxSize().verticalScroll(scroll) else Modifier.fillMaxSize()) {
                         if (showPhoto) ZoomPage(page,Modifier.fillMaxWidth().weight(.8f))
                         Row(Modifier.fillMaxWidth(),
                             verticalAlignment=Alignment.CenterVertically) {
                             PrintedTextPicker(lang, Modifier.weight(1f)) { selected, _ -> lang=selected }
                             TextButton(onClick={
-                                vm.reread(page,lang) { alternative ->
-                                    result=alternative
-                                    resultText=alternative.text
-                                    comparing=true
-                                }
+                                if (session.editedResult) confirm = ReviewAction.RETRY else retry()
                             }) { Text("Deep OCR") }
                         }
                         if (result!=null) {
                             Row(Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 FilterChip(!comparing,{comparing=false},{ Text("Original") })
-                                FilterChip(comparing,{comparing=true},{ Text("Deep OCR · ${result?.language}") })
+                                val language = Language.entries.firstOrNull { it.code == result?.language }
+                                FilterChip(comparing,{comparing=true},{ Text("Deep OCR · ${language?.label ?: result?.language}") })
                             }
                         }
                         Text(when {
@@ -121,12 +139,41 @@ fun ReviewText(vm: ScannerModel, page: Page, close: ()->Unit) {
                             else -> "Deep OCR uses a larger offline model. It may take longer."
                         },style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(bottom=8.dp))
                         OutlinedTextField(text,{if (comparing) resultText=it else originalText=it},
-                            Modifier.fillMaxWidth().weight(1f).padding(bottom=12.dp),
+                            Modifier.fillMaxWidth().then(if (compact) Modifier.height(150.dp) else Modifier.weight(1f))
+                                .padding(bottom=12.dp),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily=documentFont(text,directMayek)),
                             visualTransformation=highlight, placeholder={Text("Type or tap Deep OCR")})
                     }
                 }
             }
         }
+    }
+    confirm?.let { action ->
+        AlertDialog(onDismissRequest = { confirm = null },
+            title = { Text(when (action) {
+                ReviewAction.DISCARD -> "Discard your text edits?"
+                ReviewAction.RETRY -> "Replace your edited Deep OCR result?"
+                ReviewAction.SAVE_VISIBLE -> "Save only the visible version?"
+            }) },
+            text = { Text(when (action) {
+                ReviewAction.DISCARD -> "Only the previously saved text will remain."
+                ReviewAction.RETRY -> "A successful new reading will replace the edits in Deep OCR."
+                ReviewAction.SAVE_VISIBLE -> "Unsaved edits in the other version will be lost."
+            }) },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Keep editing") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    when (action) {
+                        ReviewAction.DISCARD -> close()
+                        ReviewAction.RETRY -> retry()
+                        ReviewAction.SAVE_VISIBLE -> saveVisible()
+                    }
+                }) { Text(when (action) {
+                    ReviewAction.DISCARD -> "Discard"
+                    ReviewAction.RETRY -> "Run again"
+                    ReviewAction.SAVE_VISIBLE -> "Save visible"
+                }) }
+            })
     }
 }

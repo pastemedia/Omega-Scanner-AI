@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -27,8 +28,12 @@ internal fun PrintedTextPicker(
     offerConversion: Boolean = false,
     select: (Language, Boolean) -> Unit
 ) {
-    var open by remember { mutableStateOf(false) }
-    val label = if (convertManipuri) "Manipuri · Bengali script" else lang.label
+    var open by rememberSaveable { mutableStateOf(false) }
+    val label = when {
+        convertManipuri -> "Manipuri · Bengali script"
+        lang == Language.BENGALI -> "Bengali · বাংলা"
+        else -> lang.label
+    }
     OutlinedButton(onClick = { open = true }, modifier = modifier,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
         Text(if (offerConversion) "Printed text · $label" else label,
@@ -71,6 +76,7 @@ internal fun PrintedTextPicker(
 @Composable
 fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
     val image = d.result ?: d.image
+    val preview = remember(image) { image.asImageBitmap() }
     val latest by rememberUpdatedState(d)
     val editing = d.result==null
     Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
@@ -84,21 +90,27 @@ fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
         Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF15211F)).padding(22.dp),
             contentAlignment=Alignment.Center) {
             Box(Modifier.aspectRatio(image.width.toFloat()/image.height)) {
-                Image(image.asImageBitmap(),"Scanned image",Modifier.fillMaxSize())
+                Image(preview,"Scanned image",Modifier.fillMaxSize())
                 if (editing) Canvas(Modifier.fillMaxSize().pointerInput(image) {
                     var index = 0
+                    var corners = latest.corners
                     detectDragGestures(onDragStart={ start ->
-                        index = latest.corners.indices.minBy {
-                            val pt = latest.corners[it]
+                        corners = latest.corners
+                        index = corners.indices.minBy {
+                            val pt = corners[it]
                             (Offset(pt.x*size.width,pt.y*size.height)-start).getDistance()
                         }
                     }) { change,drag ->
                         change.consume()
-                        val points = latest.corners.toMutableList()
+                        // More than one pointer event can arrive before the next recomposition.
+                        val points = corners.toMutableList()
                         val old = points[index]
                         points[index]=Corner((old.x+drag.x/size.width).coerceIn(0f,1f),
                             (old.y+drag.y/size.height).coerceIn(0f,1f))
-                        if (validCrop(points)) vm.draft=latest.copy(corners=points)
+                        if (validCrop(points)) {
+                            corners=points
+                            vm.draft=latest.copy(corners=points)
+                        }
                     }
                 }) {
                     val points=d.corners.map { Offset(size.width*it.x,size.height*it.y) }
