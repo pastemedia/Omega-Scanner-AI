@@ -1,0 +1,200 @@
+package org.scanai
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.*
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.*
+import org.opencv.android.OpenCVLoader
+import java.text.DateFormat
+import java.util.Date
+
+class MainActivity : ComponentActivity() {
+    private val model by viewModels<ScannerModel>()
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val initialized = OpenCVLoader.initLocal()
+        setContent {
+            val palette = if (isSystemInDarkTheme()) darkColorScheme(
+                primary=Color(0xFF96E6CB),onPrimary=Color(0xFF00382B),
+                background=Color(0xFF101816),surface=Color(0xFF16201D),surfaceVariant=Color(0xFF253730))
+            else lightColorScheme(primary=Color(0xFF146252),background=Color(0xFFF5F7F3),
+                surface=Color.White,surfaceVariant=Color(0xFFE4EEE8),secondaryContainer=Color(0xFFC8EEDF))
+            MaterialTheme(colorScheme=palette) {
+                Surface(Modifier.fillMaxSize(),color=palette.background) {
+                    Box(Modifier.safeDrawingPadding().imePadding()) {
+                        if (initialized) App(model) else Text("Image processing unavailable on this device.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun App(vm: ScannerModel) {
+    val scans by vm.scans.collectAsState()
+    val scan = scans.find { it.doc.id==vm.selected }
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) vm.camera=true else vm.message="Allow camera access in Settings or import an image."
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { vm.importPhoto(it) }
+    }
+    val camera = {
+        if (ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)
+            vm.camera=true else permission.launch(Manifest.permission.CAMERA)
+    }
+    val importImage = { pick.launch(arrayOf("image/*")) }
+    val draft = vm.draft
+    fun back() {
+        when {
+            vm.busy!=null -> return
+            draft?.result!=null -> vm.draft=draft.copy(result=null)
+            draft!=null -> vm.draft=null
+            vm.camera -> vm.camera=false
+            else -> vm.selected=null
+        }
+    }
+    BackHandler(vm.camera || draft!=null || vm.selected!=null || vm.busy!=null) { back() }
+    when {
+        draft!=null -> Editor(vm,draft,::back)
+        vm.camera -> CameraScreen(vm)
+        scan!=null -> Detail(vm,scan,camera,importImage)
+        else -> LibraryScreen(vm,scans,camera,importImage)
+    }
+    vm.busy?.let { label ->
+        Dialog(onDismissRequest={}) {
+            Surface(shape=RoundedCornerShape(20.dp)) {
+                Row(Modifier.padding(24.dp),verticalAlignment=Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=3.dp)
+                    Text(label,Modifier.padding(start=16.dp))
+                }
+            }
+        }
+    }
+    LaunchedEffect(vm.message) {
+        vm.message?.let { Toast.makeText(context,it,Toast.LENGTH_LONG).show() }
+        vm.message=null
+    }
+}
+
+@Composable
+fun SavedImage(page: Page, modifier: Modifier, size: Int = 220) {
+    val context = LocalContext.current
+    val bitmap by produceState<ImageBitmap?>(null,page.id,size) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            runCatching { decode(context.photo(page.id),size).asImageBitmap() }.getOrNull()
+        }
+    }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center) {
+        bitmap?.let { Image(it,"Page ${page.position+1}",Modifier.fillMaxSize(),contentScale=ContentScale.Fit) }
+    }
+}
+
+@Composable
+fun ScanButtons(label: String, camera: ()->Unit, pick: ()->Unit) {
+    Row(Modifier.fillMaxWidth().padding(16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        OutlinedButton(onClick=pick,modifier=Modifier.height(54.dp)) { Text("Import") }
+        Button(onClick=camera,modifier=Modifier.weight(1f).height(54.dp)) {
+            Icon(Icons.Default.Add,null)
+            Text(label,Modifier.padding(start=6.dp),fontWeight=FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun LibraryScreen(vm: ScannerModel,scans: List<Scan>,camera: ()->Unit,pick: ()->Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val folders = scans.map { it.doc.folder }.filter { it.isNotEmpty() }.distinct().sorted()
+    LaunchedEffect(folders) { if (vm.folder !in folders) vm.folder="" }
+    val documents = scans.filter { (vm.folder=="" || vm.folder==it.doc.folder) && it.matches(query.trim()) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(20.dp),verticalAlignment=Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.logo),null,Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)))
+            Text("ScanAI",Modifier.padding(start=10.dp),fontSize=26.sp,fontWeight=FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text("On device",color=MaterialTheme.colorScheme.primary,fontSize=13.sp)
+        }
+        if (scans.isNotEmpty()) {
+            OutlinedTextField(query,{query=it},Modifier.padding(horizontal=16.dp).fillMaxWidth(),
+                placeholder={Text("Search names and scanned text")},singleLine=true,shape=RoundedCornerShape(18.dp),
+                leadingIcon={Icon(Icons.Default.Search,null)})
+            if (folders.isNotEmpty()) LazyRow(Modifier.padding(top=8.dp),contentPadding=PaddingValues(horizontal=16.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                items(listOf("")+folders) { f ->
+                    FilterChip(vm.folder==f,{vm.folder=f},{ Text(f.ifBlank { "All scans" }) })
+                }
+            }
+        }
+        if (documents.isEmpty()) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(26.dp),
+                horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                if (scans.isEmpty()) {
+                    Canvas(Modifier.size(176.dp)) {
+                        fun p(x: Float,y: Float) = androidx.compose.ui.geometry.Offset(size.width*x,size.height*y)
+                        drawCircle(Color(0xFFDBEFE5))
+                        drawRoundRect(Color(0xFF91CBB6),p(.28f,.19f),size*.53f,androidx.compose.ui.geometry.CornerRadius(24f))
+                        drawRoundRect(Color.White,p(.23f,.23f),androidx.compose.ui.geometry.Size(size.width*.53f,size.height*.61f),
+                            androidx.compose.ui.geometry.CornerRadius(24f))
+                        repeat(5) { i -> drawLine(Color(0xFF9AAFA8),p(.32f,.35f+i*.09f),
+                            p(if(i==4) .52f else .67f,.35f+i*.09f),4.dp.toPx(),StrokeCap.Round) }
+                        drawLine(Color(0xFF146252),p(.1f,.49f),p(.9f,.49f),4.dp.toPx(),StrokeCap.Round)
+                    }
+                    Text("Your first scan",Modifier.padding(top=24.dp),fontSize=25.sp,fontWeight=FontWeight.Bold)
+                    Text("Scan or import a printed page to create a searchable PDF. Your files stay on this device.",
+                        Modifier.padding(top=10.dp),textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                } else Text("No matching scans")
+            }
+        } else LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            item { Text("Documents  ·  ${documents.size}",fontWeight=FontWeight.SemiBold) }
+            items(documents,key={it.doc.id}) { scan ->
+                Surface(onClick={ vm.selected=scan.doc.id; vm.current=scan.pages.first().id },
+                    shape=RoundedCornerShape(18.dp)) {
+                    Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                        SavedImage(scan.pages.first(),Modifier.size(58.dp,76.dp).clip(RoundedCornerShape(6.dp)))
+                        Column(Modifier.weight(1f).padding(horizontal=14.dp)) {
+                            Text(scan.doc.title,fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text("${scan.pages.size} page${if (scan.pages.size>1) "s" else ""} · ${DateFormat.getDateInstance().format(Date(scan.doc.modified))}",
+                                fontSize=13.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (scan.doc.folder.isNotBlank()) Text(scan.doc.folder,fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,null)
+                    }
+                }
+            }
+        }
+        ScanButtons("New scan",camera,pick)
+    }
+}

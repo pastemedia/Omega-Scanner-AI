@@ -1,0 +1,130 @@
+package org.scanai
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import java.io.File
+
+private enum class Panel { RENAME, DELETE, TEXT, EXPORT }
+
+@Composable
+fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
+    val context=LocalContext.current
+    val doc=scan.doc
+    val pages=scan.pages
+    val page=pages.find { it.id==vm.current } ?: pages.firstOrNull() ?: return
+    val index=pages.indexOf(page)
+    val issues=remember(page) { uncertainLines(page.text,page.boxes).size }
+    var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+    var format by rememberSaveable { mutableStateOf(Format.PDF) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) result.data?.data?.let { uri ->
+            vm.output(scan,page,format,uri) {}
+        }
+    }
+    fun share(file: File) {
+        val uri=FileProvider.getUriForFile(context,"org.scanai.files",file)
+        val intent=Intent(Intent.ACTION_SEND).apply {
+            type=format.mime
+            putExtra(Intent.EXTRA_STREAM,uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent,"Share scan"))
+    }
+    fun close() { panel=null }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(6.dp),verticalAlignment=Alignment.CenterVertically) {
+            IconButton(onClick={vm.selected=null}) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft,"Library") }
+            Text(doc.title,Modifier.weight(1f).clickable { panel=Panel.RENAME },maxLines=1,
+                overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold)
+            IconButton(onClick={panel=Panel.RENAME}) { Icon(Icons.Default.Edit,"Rename and organize") }
+            IconButton(onClick={panel=Panel.DELETE}) { Icon(Icons.Default.Delete,"Delete") }
+        }
+        ZoomPage(page,Modifier.fillMaxWidth().weight(1f))
+        if (pages.size>1) {
+            val state=rememberLazyListState()
+            LaunchedEffect(index) { state.animateScrollToItem(index) }
+            LazyRow(Modifier.padding(top=10.dp),state=state,contentPadding=PaddingValues(horizontal=16.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                items(pages,key={it.id}) { p ->
+                    val shape=RoundedCornerShape(6.dp)
+                    SavedImage(p,Modifier.size(44.dp,58.dp).clip(shape).clickable {vm.current=p.id}
+                        .then(if (p==page) Modifier.border(2.dp,MaterialTheme.colorScheme.primary,shape) else Modifier))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
+            if (pages.size>1) TextButton(enabled=index>0,onClick={vm.move(scan,index,index-1)}) { Text("Move left") }
+            Text("Page ${index+1} of ${pages.size}",Modifier.padding(8.dp))
+            if (pages.size>1) TextButton(enabled=index<pages.lastIndex,onClick={vm.move(scan,index,index+1)}) { Text("Move right") }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            FilledTonalButton(onClick={panel=Panel.TEXT},modifier=Modifier.weight(1f)) { Text(if (issues>0) "Review ($issues)" else "Edit text") }
+            FilledTonalButton(onClick={panel=Panel.EXPORT},modifier=Modifier.weight(1f)) { Text("Export") }
+        }
+        ScanButtons("Add page",camera,pick)
+    }
+    when (panel) {
+        Panel.RENAME -> {
+            var title by rememberSaveable { mutableStateOf(doc.title) }
+            var folder by rememberSaveable { mutableStateOf(doc.folder) }
+            AlertDialog(onDismissRequest=::close,title={Text("Organize scan")},text={
+                Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(title,{title=it},label={Text("Name")},singleLine=true)
+                    OutlinedTextField(folder,{folder=it},label={Text("Folder (optional)")},singleLine=true)
+                }
+            },confirmButton={ TextButton(enabled=title.isNotBlank(),onClick={
+                vm.rename(doc.copy(title=title.trim(),folder=folder.trim()))
+                close()
+            }) { Text("Save") } },dismissButton={ TextButton(onClick=::close) { Text("Cancel") } })
+        }
+        Panel.DELETE -> AlertDialog(onDismissRequest=::close,title={Text("Delete from this device?")},
+            text={Text("This permanently removes the selected pages and their text.")},
+            confirmButton={ Column {
+                if (pages.size>1) TextButton(onClick={vm.remove(scan,page);close()}) { Text("Delete page ${index+1}") }
+                TextButton(onClick={vm.remove(scan,null);close()}) { Text("Delete document",color=MaterialTheme.colorScheme.error) }
+            } },dismissButton={TextButton(onClick=::close){Text("Cancel")}})
+        Panel.TEXT -> ReviewText(vm,page,::close)
+        Panel.EXPORT -> AlertDialog(onDismissRequest=::close,title={Text("Export scan")},text={
+            Column {
+                Format.entries.forEach { f ->
+                    Row(Modifier.fillMaxWidth().clickable {format=f},verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(format==f,onClick={format=f})
+                        Text(f.title)
+                    }
+                }
+                if (format!=Format.JPEG && pages.any { it.text.isBlank() })
+                    Text("Some pages have no recognized text.",color=MaterialTheme.colorScheme.error)
+            }
+        },confirmButton={TextButton(onClick={
+            close()
+            save.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type=format.mime
+                putExtra(Intent.EXTRA_TITLE,"${safeName(doc.title)}.${format.ext}")
+            })
+        }) { Text("Save as…") }},dismissButton={TextButton(onClick={
+            close()
+            vm.output(scan,page,format,null,::share)
+        }) { Text("Share") }})
+        null -> Unit
+    }
+}

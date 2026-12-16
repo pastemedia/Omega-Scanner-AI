@@ -1,0 +1,104 @@
+package org.scanai
+
+import org.opencv.core.*
+import org.opencv.imgproc.Imgproc
+import kotlin.math.*
+
+/** Infer a common text baseline from dark strokes. Search a small thumbnail only. */
+internal fun skewDegrees(input: Mat): Double {
+    if (min(input.width(), input.height()) < 55) return 0.0
+    val scale = min(1.0, 960.0 / max(input.width(), input.height()))
+    val reduced = Mat()
+    val gray = Mat()
+    val mask = Mat()
+    try {
+        Imgproc.resize(input, reduced, Size(), scale, scale, Imgproc.INTER_AREA)
+        if (reduced.channels() == 1) reduced.copyTo(gray)
+        else Imgproc.cvtColor(reduced, gray, Imgproc.COLOR_RGB2GRAY)
+        // Retain local contrast, even when the paper itself is in shadow.
+        Imgproc.adaptiveThreshold(gray, mask, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C,
+            Imgproc.THRESH_BINARY_INV, 25, 22.0)
+        val count = Core.countNonZero(mask)
+        if (count < 200 || count > mask.total() * 0.23) return 0.0
+        val pixels = ByteArray(mask.total().toInt())
+        mask.get(0, 0, pixels)
+        val step = (count + 39999) / 40000
+        val xs = IntArray((count + step - 1) / step)
+        val ys = IntArray(xs.size)
+        val width = mask.width()
+        var source = 0
+        var n = 0
+        for (i in pixels.indices) {
+            if (pixels[i].toInt() == 0 || source++ % step != 0) continue
+            xs[n] = i % width - width / 2
+            ys[n++] = i / width
+        }
+        return textSlope(xs, ys, mask.height(), width)
+    } finally {
+        reduced.release()
+        gray.release()
+        mask.release()
+    }
+}
+
+// At the correct angle, more ink falls in the same rows, with clear gaps between lines.
+// Interpolate row weights to keep near-horizontal angles from winning due to rounding.
+internal fun textSlope(xs: IntArray, ys: IntArray, height: Int, width: Int): Double {
+    val pad = width / 8 + 2
+    val rows = DoubleArray(height + 2 * pad)
+    fun score(angle: Double): Double {
+        rows.fill(0.0)
+        val slope = tan(Math.toRadians(angle))
+        for (i in xs.indices) {
+            val row = ys[i] + pad - xs[i] * slope
+            val lower = row.toInt()
+            val fraction = row - lower
+            rows[lower] += 1 - fraction
+            rows[lower + 1] += fraction
+        }
+        var sum = 0.0
+        for (i in 1 until rows.lastIndex) {
+            val ink = rows[i - 1] + 2 * rows[i] + rows[i + 1]
+            sum += ink * ink
+        }
+        return sum
+    }
+    val base = score(0.0)
+    var best = base
+    var degrees = 0.0
+    fun check(angle: Double) {
+        val value = score(angle)
+        if (value > best) {
+            best = value
+            degrees = angle
+        }
+    }
+    for (i in -20..20) if (i != 0) check(i * .5)
+    if (degrees == 0.0 || abs(degrees) >= 10.0) return 0.0
+    val coarse = degrees
+    for (i in -4..4) check(coarse + .1 * i)
+    return if (best > base * 1.10 && abs(degrees) >= .5) degrees else 0.0
+}
+
+/** Returns a new expanded image when a correction is justified. Caller owns both Mats. */
+internal fun straighten(image: Mat): Mat? {
+    val angle = skewDegrees(image)
+    if (angle == 0.0) return null
+    val w = image.cols()
+    val h = image.rows()
+    val rad = Math.toRadians(angle)
+    val targetWidth = ceil(w * cos(rad) + h * abs(sin(rad)))
+    val targetHeight = ceil(h * cos(rad) + w * abs(sin(rad)))
+    val transform = Imgproc.getRotationMatrix2D(Point((w-1)/2.0, (h-1)/2.0), angle, 1.0)
+    val out = Mat()
+    try {
+        transform.put(0, 2, transform.get(0, 2)[0] + (targetWidth-w) / 2)
+        transform.put(1, 2, transform.get(1, 2)[0] + (targetHeight-h) / 2)
+        Imgproc.warpAffine(image, out, transform, Size(targetWidth, targetHeight), Imgproc.INTER_LINEAR,
+            Core.BORDER_CONSTANT, Scalar.all(255.0))
+        return out
+    } catch (e: Throwable) {
+        out.release()
+        throw e
+    } finally { transform.release() }
+}
