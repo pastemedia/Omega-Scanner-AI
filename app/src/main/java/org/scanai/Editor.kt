@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
@@ -310,6 +311,18 @@ private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
                     val next=d.copy(filter=f,result=null)
                     if (editing) vm.draft=next else vm.preview(next)
                 },{ Text(f.label) })
+            }
+        }
+        if (d.filter == Filter.SMART) {
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(
+                value=d.smoothWrinkles,role=Role.Switch,
+                onValueChange={ enabled ->
+                    val next=d.copy(smoothWrinkles=enabled,result=null)
+                    if (editing) vm.draft=next else vm.preview(next)
+                }
+            ).padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text("Smooth wrinkles",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                Switch(checked=d.smoothWrinkles,onCheckedChange=null)
             }
         }
         Button(onClick={ if (editing) vm.preview(d) else vm.commit(d) },

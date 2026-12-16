@@ -1,3 +1,66 @@
+# ScanAI 0.9 automatic wrinkle correction
+
+## What Smart does
+
+With **Smooth wrinkles** on, Smart checks a rectified page for narrow shadows missed by its usual lighting estimate. It looks for gradual brightness changes on neutral paper at a finer scale, up to 1,024 pixels on the longer side. Nearby slopes must agree before the app adjusts the local white point. A small morphological closing bridges ink strokes. The algorithm checks for sharp, paired edges across a form so a shaded row crossing a fold can keep its tone. It adjusts the light falling on the page without filling in letters.
+
+After cleanup the app compares the rows of ink in 24 vertical strips. It fits a smooth displacement across the width and checks whether the corrected lines align better than both the original and a straight tilt. Both halves of the page need evidence from multiple lines. It rejects large jumps, such as mismatched columns of text. When a bend is supported, a single vertical remap corrects the bend and tilt together, fading to zero at the top and bottom edges. Coordinates are built in 64-row bands. Otherwise the usual straight-line deskew still runs. A page with no reliable paper reference bypasses both corrections.
+
+The correction uses local image measurements. The camera geometry network and six OCR models are unchanged. Preview and save use the same corrected image, including for OCR and PDF alignment. Selecting a different filter or turning the switch off renders again from the source. Previously saved documents stay unchanged.
+
+## Measured results
+
+The desktop test ran the app’s compiled Smart processor on full-frame synthetic pages at 1,024 × 1,360 pixels. Development used seed 9081. The final comparison used three new seeds with varied folds, 149183, 550932 and 791683. These are 54 generated cases from the same scene families, with repeated layouts and some identical control artwork. The variations include typeface, size, bend, shadow depth, angle, width and position. They do not represent independent phone photos.
+
+| Measurement | 0.8 | 0.9 |
+|---|---:|---:|
+| Mean darkness on blank paper inside folds, 24 cases | 54.15 | 0.98 |
+| Mean of the per-page 95th percentiles of that darkness | 101.79 | 7.67 |
+| Dark print contrast, 24 cases | 206.02 | 207.50 |
+| Faint print contrast, 24 cases | 118.41 | 118.43 |
+| Thin rule contrast, 24 cases | 154.69 | 156.64 |
+| Gray row darkness, three folded forms, reference 53 | 8.12 | 44.45 |
+| Stamp channel spread, six folded forms | 122.57 | 122.20 |
+| Mean deviation from straight lines, 18 curved cases | 5.60 px | 0.45 px |
+| Mean correlation with reference text, 18 curved cases | 0.901 | 0.957 |
+
+Darkness is 255 minus brightness. Zero means white. The shadow metric uses pixels below 89% simulated fold illumination with no print in the surrounding 11 × 11 pixels. Contrast is the difference from nearby blank paper. Stamp channel spread is the largest RGB value minus the smallest and does not establish color accuracy. For curvature, the scorer matches small printed patches to the original in five paragraphs, removes linear tilt per paragraph, then takes the root mean square of the remaining vertical errors. Each case has equal weight in its group.
+
+Shadow darkness improved on 21 cases and stayed the same on the three broad folds. All 18 curved cases improved. All 12 flat controls, including the ruled gray chart, matched 0.8 pixel for pixel. With the switch off, the 18 images from seed 149183 also reproduced the 0.8 output exactly. The median desktop CPU time across those 18 cases was 51 ms off and 103 ms on, using the median of three passes on each image. Phone performance may differ. The preview may take longer on a large page.
+
+The original 72 simulated perspective photos still gave 70 correct automatic crops, the same two pale-on-pale misses and 288 visible edge marks. Both standalone photo controls in the lighting test were unchanged. The separate 64-page OCR regression set matched the 0.8 error counts. English and Bengali had zero character errors in 2,302 characters. Direct Meitei Mayek had five errors in 20,183 characters. Those OCR pages are separate from the new wrinkle examples. This test does not establish increased OCR accuracy on wrinkled documents.
+
+## Limits and manual checks
+
+A single photo cannot show text hidden inside a fold. Narrow dark creases can leave traces. Gray rows may lighten, and curves near the edges may remain. Sparse pages, competing bends, multi-column layouts and tightly bound books may not have enough consistent lines for geometric correction. Color-critical artwork, ruled originals and documents with faint markings deserve a comparison with **Original**.
+
+1. Capture or import an upright test page with a light fold across print. Choose **Smart**, leave **Smooth wrinkles** on and tap **Preview page**.
+2. Toggle the switch on the review screen. Check faint strokes, digits, colored stamps, gray backgrounds and all four margins. Choose the better image before saving. Compare **Original** for diagrams.
+3. Select the printed language. Save the page and export a searchable PDF. Verify a word across the fold and check the position of its text selection. Repeat with a flat page.
+4. For hard creases, flatten the sheet gently and use diffuse light before scanning again.
+
+## Reproduce the synthetic comparison
+
+Use Python with NumPy, SciPy, Pillow and DejaVu Sans and Serif fonts. The Java adapter needs a JDK, Kotlin standard library, and a matching desktop OpenCV Java jar and native library. Set OPENCV_JAR and OPENCV_NATIVE to their paths. The test used OpenCV 4.10 on desktop. Android uses 4.12. Set OLD_CLASSES to the compiled debug classes from commit 195636b. Run from the 0.9 project in a fresh output directory.
+
+```sh
+./gradlew :app:compileDebugKotlin
+for seed in 149183 550932 791683
+do
+  pages="wrinkle-tests/$seed"
+  python tools/wrinkle_eval.py make "$pages" --seed "$seed" --vary
+  python tools/wrinkle_eval.py process "$pages" "$OLD_CLASSES" "$pages/old"
+  python tools/wrinkle_eval.py process "$pages" app/build/tmp/kotlin-classes/debug "$pages/new"
+  python tools/wrinkle_eval.py score "$pages" "$pages/old" "$pages/new"
+done
+```
+
+## Android verification
+
+All 53 JVM tests and 29 Android tests passed. The signed universal preview upgraded 0.8 on an offline Android 9 x86-64 emulator and launched without a default network route. Tests covered bending plus tilt, flat and conflicting lines, top and bottom margin marks, a crease across a faint rule and stamp, other filters, perspective correction, all three printed scripts, database migration and searchable PDF export. The 18 preview outputs for seed 791683 also matched the debug outputs on desktop.
+
+Both APKs passed signature, architecture, model and manifest checks. The optional ARM64 build was inspected but has not been run on an ARM phone. Lint reported zero errors and two existing warnings for Room annotation processing and the optional ARM-only build. Testing with real creased sheets on phone cameras is still needed.
+
 # ScanAI 0.8 perspective correction
 
 ## What the measurements mean

@@ -111,7 +111,7 @@ fun process(image: Bitmap, corners: List<Corner>, filter: Filter): Bitmap =
     process(image,corners,filter,PaperShape.AUTO,null)
 
 internal fun process(image: Bitmap, corners: List<Corner>, filter: Filter,
-                     shape: PaperShape, focalHint: Double?): Bitmap = withMats { mats ->
+                     shape: PaperShape, focalHint: Double?, smoothWrinkles: Boolean = true): Bitmap = withMats { mats ->
     require(validCrop(corners))
     // Preserve independent ownership of the preview without a full-size JNI round trip.
     if (filter == Filter.ORIGINAL && corners == frame)
@@ -145,8 +145,13 @@ internal fun process(image: Bitmap, corners: List<Corner>, filter: Filter,
             src.release()
         }
     }
-    val dst = enhance(warped,filter,mat())
-    val corrected = if (filter == Filter.SMART && dst.channels() != 4) straighten(dst) else null
+    val dst = enhance(warped,filter,mat(),smoothWrinkles)
+    // Photos without a reliable paper reference retain the original RGBA data.
+    val corrected = if (filter == Filter.SMART && dst.channels() != 4) {
+        // The curved baseline includes any global tilt. Resample only once.
+        val flat = if (smoothWrinkles) flattenText(dst) else null
+        flat ?: straighten(dst)
+    } else null
     val output = corrected?.also { mats.add(it); dst.release() } ?: dst
     Bitmap.createBitmap(output.cols(),output.rows(),Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(output,it) }
 }

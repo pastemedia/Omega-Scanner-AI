@@ -1,10 +1,18 @@
-# ScanAI 0.8 • Android preview
+# ScanAI 0.9 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
 **Website** [omegaoffsetprinters.in](https://omegaoffsetprinters.in)
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
+
+## Automatic wrinkle correction in 0.9
+
+1. Capture or import an upright page. Leave **Smart** and **Smooth wrinkles** on. Tap **Preview page**.
+2. The app reduces narrow fold shadows and straightens text when several lines follow the same bend. Toggle **Smooth wrinkles** on the review screen to compare the same crop with the previous Smart processing. Choose **Original** for a faithful view of the paper and ink.
+3. Inspect faint print, gray rows and stamps before saving. The selected preview becomes the scan used for text recognition and PDF export. Each new page starts with wrinkle correction on. Existing scans stay unchanged.
+
+All correction runs offline. On synthetic pages, average fold darkness fell from 54.15 to 0.98 out of 255, and text-line deviation fell from 5.60 to 0.45 pixels. See [tests and limits](TESTING.md). Deep creases may remain visible, and covered print cannot be recovered. For best results, flatten severe folds and use soft, even light.
 
 ## Automatic perspective correction in 0.8
 
@@ -37,14 +45,14 @@ Use **Smart** for scanned pages, especially when one side is darker. Check the *
 
 ## Included from 0.4.1
 
-- The 0.8 ARM64 download is 31.1 MB and the universal download is 69.2 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
+- The 0.9 ARM64 download is 31.1 MB and the universal download is 69.2 MB. Both contain the fast and Deep OCR models for all three scripts. Model files are checked on first use after an update. Existing scans and corrections stay as saved.
 - The library loads document summaries. Text search runs in the background. Review drafts survive rotation, and a failed save keeps your edits open. Save your work before closing the app.
 - Auto capture uses the visible preview area and waits for a fresh, stable outline after focusing, changing the torch or resuming the camera.
 - Long PDF exports use temporary private storage to reduce memory use. Leave enough free space for the PDF and temporary copies. Bengali and Mayek vowel signs are preserved in exported filenames.
 
 ## Install
 
-1. Choose **ScanAI-0.8-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.8-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
+1. Choose **ScanAI-0.9-arm64.apk** for a modern ARM64 phone with a 64-bit Android installation. Use **ScanAI-0.9-universal.apk** if unsure or for ARMv7 or x86-64. Both have identical OCR features and require Android 8.0 or later. Install only one APK.
 2. Open the APK in Files. If Android requests permission, allow this installer to install unknown apps. You can turn that permission off immediately after installing.
 3. If you installed the original ScanAI preview, choose **Update**. Both APKs share its app ID and signing certificate. Keep the installed app and its data. If Android refuses the update, try the universal APK or export your documents before considering a reinstall.
 4. Start ScanAI in airplane mode. Choose **New scan** and allow camera access, or choose **Import** to select an image already on your phone.
@@ -72,7 +80,7 @@ For example, the Bengali-script word মণিপুর becomes ꯃꯅꯤꯄꯨ�
 ## Scan a document
 
 - Place the page on a contrasting surface. Keep all corners visible. Tap the text to focus. A green outline marks a detected page. Amber indicates a suggested correction to lighting, focus or distance. Auto capture waits for stability. Press **Capture page** to override, or turn off **Auto**.
-- Adjust the corners with the magnifier, rotate if needed, then select **Preview page**. If any content falls outside the outline, tap **Full page** and drag the corners again. The default **Smart** filter corrects uneven lighting, reduces noise, adjusts contrast and straightens slightly tilted text when it detects a consistent angle. Choose **Original** to keep the colors, **Enhance** for color correction without automatic straightening, **Gray** for grayscale or **B&W** for strong contrast.
+- Adjust the corners with the magnifier, rotate if needed, then select **Preview page**. If any content falls outside the outline, tap **Full page** and drag the corners again. The default **Smart** filter corrects uneven lighting, reduces noise, adjusts contrast and straightens slightly tilted text. **Smooth wrinkles** also reduces fold shadows and straightens consistent bends in print. Choose **Original** to keep the colors, **Enhance** for color correction without automatic straightening, **Gray** for grayscale or **B&W** for strong contrast.
 - Open **Printed text** and select **English**, **Bengali · বাংলা** or **Meitei Mayek** for this page. Tap **Save and read text**. The fast offline engine runs first. The app can retry with a larger bundled model if it detects uncertain or missing text. This can take longer on older phones. Add more pages using **Add page** or **Import** in the document.
 - Select a thumbnail to move a page. Use the pencil to name the scan or type a folder name. Reuse the same name to group documents. The library search checks names, folders and recognized text.
 - Tap **Edit text** or **Review**. The number in parentheses counts flagged lines. Pinch to magnify the image. Compare highlighted lines with the page and correct the text. Select text to copy it.
@@ -96,7 +104,7 @@ Use JDK 17, Android SDK 35 and Build Tools 34.0.0. Open this folder as a Gradle 
 ./gradlew assemblePreview -Parm64Only
 ```
 
-The preview APK is generated under app/build/outputs/apk/preview/. The second command requires an attached Android device or running emulator. It tests small Mayek text and box alignment on a large page, tilted paper, five filters, warm lighting, faint text, stamps, false edges, interrupted page boundaries, padded camera buffers, import resolution, crop rotation, EXIF orientation, database upgrades, search, all three OCR languages, conversion and PDF text extraction including a long document. For a manual offline check, install fresh with airplane mode already on, capture a page in each language, reorder the pages, reopen the app, search for a word from each page, then save a local PDF and verify search in a PDF reader. Check camera permission denial and document deletion as well.
+The preview APK is generated under app/build/outputs/apk/preview/. The second command requires an attached Android device or running emulator. It tests fold shadows, bent text, preservation of colored margins, small Mayek text and box alignment on a large page, tilted paper, five filters, warm lighting, faint text, stamps, false edges, interrupted page boundaries, padded camera buffers, import resolution, crop rotation, EXIF orientation, database upgrades, search, all three OCR languages, conversion and PDF text extraction including a long document. For a manual offline check, install fresh with airplane mode already on, capture a page in each language, reorder the pages, reopen the app, search for a word from each page, then save a local PDF and verify search in a PDF reader. Check camera permission denial and document deletion as well.
 
 ## Verification
 

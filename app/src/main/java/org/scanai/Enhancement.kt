@@ -253,7 +253,7 @@ private fun extractIfGray(page: Mat, dst: Mat): Boolean {
 }
 
 /** Consume the rectified RGBA page. Caller owns both Mats and the result aliases one. */
-internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
+internal fun enhance(page: Mat, filter: Filter, dst: Mat, smoothWrinkles: Boolean = true): Mat {
     if (filter == Filter.ORIGINAL) return page
     val scene = exposure(page)
     val smart = filter == Filter.SMART
@@ -288,6 +288,7 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat): Mat {
             val sigma = (.50 + scene.noise * .025).coerceAtMost(.8)
             Imgproc.GaussianBlur(dst, dst, Size(3.0, 3.0), sigma)
         }
+        if (smart && smoothWrinkles) refineFoldLighting(dst,paper,scene.paperColor,boost)
         if (color) Imgproc.cvtColor(paper, paper, Imgproc.COLOR_GRAY2RGB)
         if (smart && color) Core.multiply(paper, Scalar(scene.paperColor),paper)
         // Flat lighting can produce one white point across the page. Normalize
