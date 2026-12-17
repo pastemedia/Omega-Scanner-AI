@@ -1,0 +1,130 @@
+name: Release Android Preview APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.9.2; defaults to v<versionName> from app/build.gradle)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark GitHub release as pre-release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify bundled OCR models
+        run: |
+          cd app/src/main/assets
+          sha256sum -c models.sha256
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest
+
+      - name: Resolve version and tag
+        id: meta
+        run: |
+          VERSION=$(grep -E 'versionName[[:space:]]+"' app/build.gradle | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            PRERELEASE="true"
+          else
+            TAG="${{ inputs.tag }}"
+            if [ -z "$TAG" ]; then
+              TAG="v${VERSION}"
+            fi
+            PRERELEASE="${{ inputs.prerelease }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal and arm64 preview APKs
+        run: |
+          mkdir -p release-assets
+          VERSION="${{ steps.meta.outputs.version }}"
+
+          ./gradlew assemblePreview
+          cp app/build/outputs/apk/preview/app-preview.apk "release-assets/ScanAI-${VERSION}-universal.apk"
+
+          ./gradlew assemblePreview -Parm64Only
+          cp app/build/outputs/apk/preview/app-preview.apk "release-assets/ScanAI-${VERSION}-arm64.apk"
+
+          cd release-assets
+          sha256sum "ScanAI-${VERSION}-arm64.apk" "ScanAI-${VERSION}-universal.apk" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+          PRERELEASE="${{ steps.meta.outputs.prerelease }}"
+
+          ARM64_APK="release-assets/ScanAI-${VERSION}-arm64.apk"
+          UNI_APK="release-assets/ScanAI-${VERSION}-universal.apk"
+          ARM64_MB=$(awk "BEGIN {printf \"%.1f\", $(stat -c%s "$ARM64_APK")/1000000}")
+          UNI_MB=$(awk "BEGIN {printf \"%.1f\", $(stat -c%s "$UNI_APK")/1000000}")
+
+          cat > release-assets/notes.md <<EOF
+          ScanAI ${VERSION} — Android preview build. Scan printed English, Bengali and experimental Meitei Mayek into searchable PDFs offline from the first launch. All six OCR models are bundled.
+
+          ### Install on Android 8.0 or later
+
+          Choose one APK from **Assets**.
+
+          - **ScanAI-${VERSION}-arm64.apk** (${ARM64_MB} MB) for phones running 64-bit ARM Android.
+          - **ScanAI-${VERSION}-universal.apk** (${UNI_MB} MB) for ARM64, ARMv7 or x86-64. Choose this if you are unsure.
+
+          You can verify either APK against \`SHA256SUMS.txt\`. Because preview builds use a debug signing key generated on the build runner, uninstall an older preview first if Android reports a package signature conflict.
+
+          ### Highlights in ${VERSION}
+
+          - **Auto cropping**: Improved pale-paper and narrow-margin boundary detection while keeping negative controls rejected.
+          - **Auto perspective**: Blended two-axis orthogonality with the on-device camera model to cut held-out aspect error.
+          - **Smart whitening & cleanup**: Improved JPEG/dim-light noise detection, paper de-casting, and colored marker accuracy while preserving photos.
+          - **Wrinkle-free lighting**: Improved narrow crease and medium-fold shadow removal while preserving gray fills and soft rules.
+          - **Tilt & curvature**: Eliminated false rotations on upright layouts while keeping tilted tables straightened.
+
+          [Installation and usage](https://github.com/${{ github.repository }}/blob/${TAG}/README.md) · [Tests and limitations](https://github.com/${{ github.repository }}/blob/${TAG}/TESTING.md)
+          EOF
+
+          FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARM64_APK" "$UNI_APK" release-assets/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --title "ScanAI ${VERSION} — Android preview" --notes-file release-assets/notes.md
+          else
+            gh release create "$TAG" \
+              --target "${GITHUB_SHA}" \
+              --title "ScanAI ${VERSION} — Android preview" \
+              --notes-file release-assets/notes.md \
+              "${FLAGS[@]}" \
+              "$ARM64_APK" "$UNI_APK" release-assets/SHA256SUMS.txt
+          fi
