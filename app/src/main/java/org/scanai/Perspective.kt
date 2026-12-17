@@ -71,15 +71,23 @@ internal fun metricAspect(corners: List<Corner>, width: Int, height: Int, focalH
     // Exact orthogonality gives f² = -(u·v)/(g*h), but this is ill-conditioned
     // when one pair of edges is nearly parallel. Supply bounded evidence to
     // the trained estimator, never divide by a vanishing perspective term.
-    val signed = -sign(g*h)*cosine
+    val signed = if (g*h < 0.0) cosine else -cosine
     val raw = (signed/max(1e-7,product)).coerceIn(.16,2.56)
     val side = p.indices.minOf { (p[it]-p[(it+1)%4]).length() }
     val prediction = cameraFocal(doubleArrayOf(min(3.0,max(ax,ay)),min(2.0,min(ax,ay)),
         min(2.0,product),signed,.5*ln(raw),side))
+    // When both pairs of edges converge appreciably, direct projective orthogonality
+    // avoids prior shrinkage toward midrange lenses while staying rotation-invariant.
+    val minor = min(ax,ay)
+    val ortho = if (signed > 0.0 && product > 1e-7) sqrt(signed/product) else 0.0
+    val orthoWeight = if (ortho in .52..1.38) {
+        min(1.0, (ortho-.50)*(1.40-ortho)*16.0).coerceAtLeast(0.0) * (minor*minor)/(minor*minor+.045*.045)
+    } else 0.0
+    val baseFocal = prediction + (ortho-prediction)*orthoWeight
     // Metadata can disambiguate a tilt around a single axis. On cropped or
     // edited images prefer the observed geometry when the two disagree.
-    val hint = focalHint?.takeIf { it in .45..1.7 && abs(signed-product*it*it) < .04 }
-    val focal = if (hint == null) prediction else prediction + (hint-prediction)*(.9/(1+20*product))
+    val hint = focalHint?.takeIf { it in .45..1.7 && abs(cosine + g*h*it*it/(nu*nv)) < .04 }
+    val focal = if (hint == null) baseFocal else baseFocal + (hint-baseFocal)*(.9/(1+20*product))
     val sx = hypot(1.0,ax*focal)
     val sy = hypot(1.0,ay*focal)
     val residual = abs(cosine + g*h*focal*focal/(nu*nv))/(sx*sy)

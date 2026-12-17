@@ -15,35 +15,41 @@ private data class Exposure(val dark: Int, val light: Int, val noise: Double, va
                             val paperColor: DoubleArray, val mayBeGray: Boolean)
 
 // Sample native-resolution rows so that reducing the image doesn't hide sensor noise.
+// Measure both adjacent and block-spanning second differences so JPEG quantization
+// inside 8x8 blocks cannot mask blocky sensor grain.
 private fun exposure(rgba: Mat): Exposure {
     val brightness = IntArray(256)
     val differences = IntArray(511)
+    val blockDifferences = IntArray(511)
     val channels = Array(3) { IntArray(256) }
-    val row = ByteArray(rgba.cols() * 4)
+    val cols = rgba.cols()
+    val row = ByteArray(cols * 4)
+    val lumas = IntArray(cols)
     var saturated = 0
     var samples = 0
     for (y in 0 until rgba.rows() step maxOf(1, rgba.rows() / 40)) {
         rgba.get(y, 0, row)
-        var previous = 0
-        var before = 0
-        for (i in row.indices step 4) {
+        for (x in 0 until cols) {
+            val i = x shl 2
             val r = row[i].toInt() and 255
             val g = row[i+1].toInt() and 255
             val b = row[i+2].toInt() and 255
             val value = (77*r + 150*g + 29*b) shr 8
+            lumas[x] = value
             brightness[value]++
             channels[0][r]++
             channels[1][g]++
             channels[2][b]++
             if (maxOf(r,g,b) - minOf(r,g,b) > 54) saturated++
-            if (i >= 8) differences[abs(value - 2*previous + before)]++
-            before = previous
-            previous = value
+            if (x >= 2) differences[abs(value - 2*lumas[x-1] + lumas[x-2])]++
+            if (x >= 12) blockDifferences[abs(value - 2*lumas[x-6] + lumas[x-12])]++
             samples++
         }
     }
     fun percentile(histogram: IntArray, fraction: Double): Int {
-        var left = (histogram.sum() * fraction).roundToInt().coerceAtLeast(1)
+        val total = histogram.sum()
+        if (total == 0) return 0
+        var left = (total * fraction).roundToInt().coerceAtLeast(1)
         for (i in histogram.indices) {
             left -= histogram[i]
             if (left <= 0) return i
@@ -58,7 +64,9 @@ private fun exposure(rgba: Mat): Exposure {
     val mostlyDark = percentile(brightness, .50) < light * .58
     // The median absolute second difference is about 1.65 times sigma for
     // independent Gaussian noise. Gradual shadows have little influence on it.
-    val noise = percentile(differences, .5) / 1.65
+    val rawNoise = maxOf(percentile(differences, .5), percentile(blockDifferences, .5)) / 1.65
+    val gain = if (rawNoise >= 2.2) 235.0 / light.coerceIn(115, 235) else 1.0
+    val noise = rawNoise * gain
     val mixedColors = saturated > samples * .35 && white.max()-white.min() < 35
     return Exposure(percentile(brightness, .02), light, noise, mostlyDark || vivid || mixedColors,
         DoubleArray(3) { (white[it]/luma).coerceIn(.78,1.2) },
@@ -192,13 +200,10 @@ private fun protectFills(input: Mat, light: Mat, boost: Mat) {
     }
 }
 
-// Apply the extra contrast as a luminance change, in strips to keep memory
-// bounded even for a high-resolution page. The boost mask is single-channel.
-private fun liftFaintInk(page: Mat, boost: Mat, curve: Mat) {
+// Apply extra contrast to single-channel grayscale pages in strips to keep memory bounded.
+private fun liftFaintGrayInk(page: Mat, boost: Mat, curve: Mat) {
     if (!Core.hasNonZero(boost)) return
-    val color = page.channels() == 3
     val shade = Mat()
-    val delta = Mat()
     try {
         curve.put(0,0,ByteArray(256) { i ->
             val v = i / 255.0
@@ -210,11 +215,9 @@ private fun liftFaintInk(page: Mat, boost: Mat, curve: Mat) {
             val band = page.rowRange(y,end)
             val mask = boost.rowRange(y,end)
             try {
-                if (color) Imgproc.cvtColor(band,shade,Imgproc.COLOR_RGB2GRAY)
-                Core.LUT(if (color) shade else band,curve,shade)
+                Core.LUT(band,curve,shade)
                 Core.multiply(shade,mask,shade,1.0/255)
-                if (color) Imgproc.cvtColor(shade,delta,Imgproc.COLOR_GRAY2RGB)
-                Core.subtract(band,if (color) delta else shade,band)
+                Core.subtract(band,shade,band)
             } finally {
                 band.release()
                 mask.release()
@@ -222,7 +225,92 @@ private fun liftFaintInk(page: Mat, boost: Mat, curve: Mat) {
         }
     } finally {
         shade.release()
-        delta.release()
+    }
+}
+
+// Render color Smart pages in 128-row bands: whiten and de-cast near-white paper,
+// lift faint neutral strokes, and avoid channel-clipping or over-darkening colored marks and photos.
+private fun finishSmartColor(page: Mat, boost: Mat, toneLut: IntArray, colorLut: IntArray, ceiling: Double) {
+    val hasBoost = Core.hasNonZero(boost)
+    if (hasBoost) Imgproc.resize(boost, boost, page.size())
+    val lift = IntArray(256) { i ->
+        val v = i / 255.0
+        (255 * 2.55 * v*v*v*(1-v)).roundToInt()
+    }
+    val cleanFloor = (ceiling - 7.0).roundToInt().coerceAtLeast(210)
+    val ceilInt = ceiling.roundToInt()
+    val cols = page.cols()
+    val fullRgb = ByteArray(128 * cols * 3)
+    val fullMask = if (hasBoost) ByteArray(128 * cols) else null
+    for (y in 0 until page.rows() step 128) {
+        val rows = minOf(128, page.rows() - y)
+        val pixels = rows * cols
+        val rgbBuf = if (rows == 128) fullRgb else ByteArray(pixels * 3)
+        val maskBuf = if (!hasBoost) null else if (rows == 128) fullMask else ByteArray(pixels)
+        val band = page.rowRange(y, y + rows)
+        val maskBand = if (hasBoost) boost.rowRange(y, y + rows) else null
+        try {
+            band.get(0, 0, rgbBuf)
+            maskBand?.get(0, 0, maskBuf)
+            for (p in 0 until pixels) {
+                val idx = p * 3
+                val r = rgbBuf[idx].toInt() and 255
+                val g = rgbBuf[idx+1].toInt() and 255
+                val b = rgbBuf[idx+2].toInt() and 255
+                if (r >= ceilInt && g >= ceilInt && b >= ceilInt) {
+                    rgbBuf[idx] = -1; rgbBuf[idx+1] = -1; rgbBuf[idx+2] = -1
+                    continue
+                }
+                val m = if (maskBuf != null) maskBuf[p].toInt() and 255 else 0
+                if (r == g && g == b) {
+                    var t = toneLut[r]
+                    if (m > 0) t = (t - (lift[t] * m + 127) / 255).coerceAtLeast(0)
+                    val v = t.toByte()
+                    rgbBuf[idx] = v; rgbBuf[idx+1] = v; rgbBuf[idx+2] = v
+                    continue
+                }
+                val hi = maxOf(r, g, b)
+                val lo = minOf(r, g, b)
+                val chr = hi - lo
+                var tr: Int
+                var tg: Int
+                var tb: Int
+                if (chr <= 16 && lo >= cleanFloor) {
+                    val lum = (77*r + 150*g + 29*b + 128) shr 8
+                    val tl = toneLut[lum]
+                    val w = 16 - chr
+                    tr = (toneLut[r] * chr + tl * w + 8) shr 4
+                    tg = (toneLut[g] * chr + tl * w + 8) shr 4
+                    tb = (toneLut[b] * chr + tl * w + 8) shr 4
+                } else if (chr > 18) {
+                    val cw = minOf(36, chr - 18)
+                    val nw = 36 - cw
+                    tr = (toneLut[r] * nw + colorLut[r] * cw + 18) / 36
+                    tg = (toneLut[g] * nw + colorLut[g] * cw + 18) / 36
+                    tb = (toneLut[b] * nw + colorLut[b] * cw + 18) / 36
+                } else {
+                    tr = toneLut[r]
+                    tg = toneLut[g]
+                    tb = toneLut[b]
+                }
+                if (m > 0) {
+                    val lum = (77*tr + 150*tg + 29*tb + 128) shr 8
+                    val d = (lift[lum] * m + 127) / 255
+                    if (d > 0) {
+                        tr = (tr - d).coerceAtLeast(0)
+                        tg = (tg - d).coerceAtLeast(0)
+                        tb = (tb - d).coerceAtLeast(0)
+                    }
+                }
+                rgbBuf[idx] = tr.toByte()
+                rgbBuf[idx+1] = tg.toByte()
+                rgbBuf[idx+2] = tb.toByte()
+            }
+            band.put(0, 0, rgbBuf)
+        } finally {
+            maskBand?.release()
+            band.release()
+        }
     }
 }
 
@@ -284,9 +372,20 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat, smoothWrinkles: Boolea
         val color = !gray && (smart || filter == Filter.COLOR)
         if (!gray) Imgproc.cvtColor(page, dst, if (color) Imgproc.COLOR_RGBA2RGB else Imgproc.COLOR_RGBA2GRAY)
         page.release()
-        if (scene.noise >= 3.5) {
-            val sigma = (.50 + scene.noise * .025).coerceAtMost(.8)
-            Imgproc.GaussianBlur(dst, dst, Size(3.0, 3.0), sigma)
+        if (scene.noise >= 3.2) {
+            val sigma = (.48 + scene.noise * .055).coerceAtMost(.82)
+            val smooth = Mat()
+            val diff = Mat()
+            try {
+                Imgproc.GaussianBlur(dst, smooth, Size(3.0, 3.0), sigma)
+                Core.absdiff(dst, smooth, diff)
+                if (diff.channels() == 3) Imgproc.cvtColor(diff, diff, Imgproc.COLOR_RGB2GRAY)
+                Imgproc.threshold(diff, diff, 9.5, 255.0, Imgproc.THRESH_BINARY_INV)
+                smooth.copyTo(dst, diff)
+            } finally {
+                diff.release()
+                smooth.release()
+            }
         }
         if (smart && smoothWrinkles) refineFoldLighting(dst,paper,scene.paperColor,boost)
         if (color) Imgproc.cvtColor(paper, paper, Imgproc.COLOR_GRAY2RGB)
@@ -311,19 +410,34 @@ internal fun enhance(page: Mat, filter: Filter, dst: Mat, smoothWrinkles: Boolea
 
         if (filter == Filter.INK) {
             val window = (minOf(dst.cols(), dst.rows()) / 28).coerceIn(21, 81) or 1
-            Imgproc.adaptiveThreshold(dst, dst, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C,
-                Imgproc.THRESH_BINARY, window, (8.0 + 1.7 * scene.noise).coerceAtMost(24.0))
+            val local = Mat()
+            try {
+                Imgproc.adaptiveThreshold(dst, local, 255.0, Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C,
+                    Imgproc.THRESH_BINARY, window, (8.0 + 1.6 * scene.noise).coerceAtMost(24.0))
+                Imgproc.threshold(dst, dst, 152.0, 255.0, Imgproc.THRESH_BINARY)
+                Core.bitwise_and(dst, local, dst)
+            } finally { local.release() }
         } else {
             // A soft white shoulder suppresses paper grain without clipping
             // the darker half of the tonal range.
             val contrast = if (smart) (.12 + (155 - (scene.light-scene.dark)).coerceIn(0,100)/500.0) else .25
-            val ceiling = if (smart) 249.0 - minOf(11.0,scene.noise*3.5) else 255.0
-            curve.put(0, 0, ByteArray(256) { i ->
-                val v = minOf(1.0,i/ceiling)
-                (255 * (v - contrast*v*(1-v))).roundToInt().toByte()
-            })
-            Core.LUT(dst, curve, dst)
-            if (smart) liftFaintInk(dst,boost,curve)
+            val ceiling = if (smart) 249.0 - minOf(13.5, scene.noise*2.3) else 251.0 - minOf(9.0, scene.noise*2.0)
+            val toneLut = IntArray(256) { i ->
+                val v = minOf(1.0, i/ceiling)
+                (255 * (v - contrast*v*(1-v))).roundToInt()
+            }
+            if (smart && color) {
+                val colorLut = IntArray(256) { i ->
+                    val v = minOf(1.0, i / 254.0)
+                    val cFactor = contrast * (1.0 - .68 * ((i - 110) / 110.0).coerceIn(0.0, 1.0))
+                    (255 * (v - cFactor*v*(1-v))).roundToInt()
+                }
+                finishSmartColor(dst, boost, toneLut, colorLut, ceiling)
+            } else {
+                curve.put(0, 0, ByteArray(256) { toneLut[it].toByte() })
+                Core.LUT(dst, curve, dst)
+                if (smart) liftFaintGrayInk(dst, boost, curve)
+            }
         }
         return dst
     } finally {

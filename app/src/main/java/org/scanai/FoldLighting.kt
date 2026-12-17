@@ -10,24 +10,24 @@ import kotlin.math.abs
  * slope across several adjacent pixels of unprinted paper. A printed border
  * usually changes brightness in one step, a fill has a flat interior.
  */
-private fun ramp(samples: ByteArray, i: Int, stride: Int): Boolean {
+private fun ramp(samples: ByteArray, i: Int, stride: Int, minSpan: Int = 14): Boolean {
     val a = samples[i-4*stride].toInt() and 255
     val b = samples[i-2*stride].toInt() and 255
     val c = samples[i].toInt() and 255
     val d = samples[i+2*stride].toInt() and 255
     val e = samples[i+4*stride].toInt() and 255
     val span = abs(e-a)
-    if (span !in 14..119 || minOf(a,e) < 60) return false
+    if (span !in minSpan..119 || minOf(a,e) < 56) return false
     if (maxOf(abs(a-b),abs(b-c),abs(c-d),abs(d-e)) > span/2+1) return false
     // A blurred stroke has a short ramp too. Require a continuing slope
-    // beyond the central samples, away from the two sides of a pen stroke.
-    val before = samples[i-7*stride].toInt() and 255
-    val after = samples[i+7*stride].toInt() and 255
+    // beyond the central samples, without overshooting narrow crease troughs.
+    val before = samples[i-6*stride].toInt() and 255
+    val after = samples[i+6*stride].toInt() and 255
     if ((a-before)*(e-a) < 0 || (after-e)*(e-a) < 0) return false
     // On low-contrast edges require more support outside the stroke.
     // Strong shadows may reach their trough just beyond the inner window.
     val extension = abs(after-before)-span
-    if (extension * (if (span < 60) 3 else 9) < span) return false
+    if (extension * (if (span < 54) 4 else 11) < span) return false
     val tolerance = 3 + span/6
     return abs(b-a-(e-a)/4) <= tolerance && abs(d-e-(a-e)/4) <= tolerance &&
         abs(c-(a+e)/2) <= tolerance && minOf(b,c,d) >= minOf(a,e)-2
@@ -117,13 +117,14 @@ internal fun refineFoldLighting(page: Mat, paper: Mat, tint: DoubleArray, boost:
         if (color) {
             Core.divide(thumb,Scalar(tint),thumb)
             Imgproc.cvtColor(thumb,gray,Imgproc.COLOR_RGB2GRAY)
-        } else thumb.copyTo(gray)
+        } else {
+            thumb.copyTo(gray)
+            thumb.release()
+        }
         val w = gray.cols()
         val h = gray.rows()
         val n = w*h
         val pixels = ByteArray(n)
-        val rgb = if (color) ByteArray(3*n).also { thumb.get(0,0,it) } else null
-        thumb.release()
         gray.get(0,0,pixels)
         val light = ByteArray(n)
         Imgproc.resize(paper,field,gray.size())
@@ -131,21 +132,36 @@ internal fun refineFoldLighting(page: Mat, paper: Mat, tint: DoubleArray, boost:
         field.release()
         val mask = ByteArray(n)
         val across = ByteArray(n)
-        var slopes = 0
-        for (y in 7 until h-7) for (x in 7 until w-7) {
-            val i = y*w+x
-            val white = light[i].toInt() and 255
-            val value = pixels[i].toInt() and 255
-            if (value < white*.48 || white-value < 4) continue
-            val horizontal = ramp(pixels,i,1)
-            val vertical = ramp(pixels,i,w)
-            if (!horizontal && !vertical) continue
-            if (chroma(rgb,i)>14) continue
-            if (horizontal) mask[i] = -1
-            if (vertical) across[i] = -1
-            slopes++
+        var candidates = 0
+        for (y in 6 until h-6) {
+            val wideY = y in 12 until h-12
+            val rowOff = y*w
+            for (x in 6 until w-6) {
+                val i = rowOff + x
+                val white = light[i].toInt() and 255
+                val value = pixels[i].toInt() and 255
+                if (value * 100 < white * 42 || white - value < 4) continue
+                val horizontal = ramp(pixels,i,1) || (x in 12 until w-12 && ramp(pixels,i,2,16))
+                val vertical = ramp(pixels,i,w) || (wideY && ramp(pixels,i,2*w,16))
+                if (!horizontal && !vertical) continue
+                if (horizontal) mask[i] = -1
+                if (vertical) across[i] = -1
+                candidates++
+            }
         }
-        if (slopes < 32) return
+        if (candidates < 32) return
+        val rgb = if (color) ByteArray(3*n).also { thumb.get(0,0,it); thumb.release() } else null
+        if (rgb != null) {
+            var slopes = 0
+            for (i in 0 until n) {
+                if (mask[i].toInt() == 0 && across[i].toInt() == 0) continue
+                if (chroma(rgb,i) > 14) {
+                    mask[i] = 0
+                    across[i] = 0
+                } else slopes++
+            }
+            if (slopes < 32) return
+        }
         // Require spatial agreement. Allow the two slopes to cover the
         // trough between them and small interruptions where text crosses it.
         evidence.create(h,w,CvType.CV_8U)
@@ -203,7 +219,7 @@ internal fun refineFoldLighting(page: Mat, paper: Mat, tint: DoubleArray, boost:
             val white = light[i].toInt() and 255
             val level = envelope[i].toInt() and 255
             if (level >= white || chroma(rgb,i)>18) continue
-            val target = maxOf(white*47/100,level-3,72)
+            val target = maxOf(white*41/100,level-3,68)
             light[i] = (white-(white-target)*confidence/255).toByte()
         }
         paper.create(h,w,CvType.CV_8U)

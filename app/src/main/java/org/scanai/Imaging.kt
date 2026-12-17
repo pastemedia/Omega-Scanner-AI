@@ -149,8 +149,7 @@ internal fun process(image: Bitmap, corners: List<Corner>, filter: Filter,
     // Photos without a reliable paper reference retain the original RGBA data.
     val corrected = if (filter == Filter.SMART && dst.channels() != 4) {
         // The curved baseline includes any global tilt. Resample only once.
-        val flat = if (smoothWrinkles) flattenText(dst) else null
-        flat ?: straighten(dst,guardLayout=smoothWrinkles)
+        flattenOrStraighten(dst, smoothWrinkles)
     } else null
     val output = corrected?.also { mats.add(it); dst.release() } ?: dst
     Bitmap.createBitmap(output.cols(),output.rows(),Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(output,it) }

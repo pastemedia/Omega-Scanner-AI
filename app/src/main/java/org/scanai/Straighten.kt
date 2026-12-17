@@ -19,29 +19,67 @@ internal fun skewDegrees(input: Mat, guardLayout: Boolean = true): Double {
         // Retain local contrast, even when the paper itself is in shadow.
         Imgproc.adaptiveThreshold(gray, mask, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C,
             Imgproc.THRESH_BINARY_INV, 25, 22.0)
-        val count = Core.countNonZero(mask)
-        if (count < 200 || count > mask.total() * 0.23) return 0.0
-        val pixels = ByteArray(mask.total().toInt())
-        mask.get(0, 0, pixels)
-        val step = (count + 39999) / 40000
-        val xs = IntArray((count + step - 1) / step)
-        val ys = IntArray(xs.size)
-        val width = mask.width()
-        var source = 0
-        var n = 0
-        for (i in pixels.indices) {
-            if (pixels[i].toInt() == 0 || source++ % step != 0) continue
-            xs[n] = i % width - width / 2
-            ys[n++] = i / width
-        }
-        val angle = textSlope(xs, ys, mask.height(), width)
-        if (angle != 0.0 && guardLayout && !supportsText(pixels,width,mask.height(),nonlinear=false)) return 0.0
-        return angle
+        return skewDegreesFromMask(mask, guardLayout)
     } finally {
         reduced.release()
         gray.release()
         mask.release()
     }
+}
+
+internal fun skewDegreesFromMask(mask: Mat, guardLayout: Boolean): Double {
+    val count = Core.countNonZero(mask)
+    if (count < 200 || count > mask.total() * 0.23) return 0.0
+    val pixels = ByteArray(mask.total().toInt())
+    mask.get(0, 0, pixels)
+    val step = (count + 39999) / 40000
+    val xs = IntArray((count + step - 1) / step)
+    val ys = IntArray(xs.size)
+    val width = mask.width()
+    val height = mask.height()
+    var source = 0
+    var n = 0
+    for (i in pixels.indices) {
+        if (pixels[i].toInt() == 0 || source++ % step != 0) continue
+        xs[n] = i % width - width / 2
+        ys[n++] = i / width
+    }
+    val angle = textSlope(xs, ys, height, width)
+    if (angle == 0.0 || !guardLayout) return angle
+    if (!supportsText(pixels, width, height, nonlinear = false)) return 0.0
+    // Two or three upright columns with staggered vertical padding can produce a
+    // false cross-column tilt. Confirm the angle also sharpens individual columns.
+    val cols = findTextColumns(pixels, width, height)
+    if (cols.size in 2..3) {
+        val pad = width / 8 + 2
+        val rows = DoubleArray(height + 2 * pad)
+        fun withinColumns(deg: Double): Double {
+            val slope = tan(Math.toRadians(deg))
+            var total = 0.0
+            for (col in cols) {
+                val minX = col.first - width / 2
+                val maxX = col.last - width / 2
+                val center = (minX + maxX) * .5
+                rows.fill(0.0)
+                for (i in 0 until n) {
+                    val x = xs[i]
+                    if (x < minX || x > maxX) continue
+                    val row = ys[i] + pad - (x - center) * slope
+                    val lower = row.toInt()
+                    val fraction = row - lower
+                    rows[lower] += 1 - fraction
+                    rows[lower + 1] += fraction
+                }
+                for (i in 1 until rows.lastIndex) {
+                    val ink = rows[i - 1] + 2 * rows[i] + rows[i + 1]
+                    total += ink * ink
+                }
+            }
+            return total
+        }
+        if (withinColumns(angle) <= withinColumns(0.0) * 1.08) return 0.0
+    }
+    return angle
 }
 
 // At the correct angle, more ink falls in the same rows, with clear gaps between lines.
@@ -83,10 +121,7 @@ internal fun textSlope(xs: IntArray, ys: IntArray, height: Int, width: Int): Dou
     return if (best > base * 1.10 && abs(degrees) >= .5) degrees else 0.0
 }
 
-/** Returns a new expanded image when a correction is justified. Caller owns both Mats. */
-@JvmOverloads
-internal fun straighten(image: Mat, guardLayout: Boolean = true): Mat? {
-    val angle = skewDegrees(image,guardLayout)
+internal fun rotatePage(image: Mat, angle: Double): Mat? {
     if (angle == 0.0) return null
     val w = image.cols()
     val h = image.rows()
@@ -106,3 +141,8 @@ internal fun straighten(image: Mat, guardLayout: Boolean = true): Mat? {
         throw e
     } finally { transform.release() }
 }
+
+/** Returns a new expanded image when a correction is justified. Caller owns both Mats. */
+@JvmOverloads
+internal fun straighten(image: Mat, guardLayout: Boolean = true): Mat? =
+    rotatePage(image, skewDegrees(image, guardLayout))

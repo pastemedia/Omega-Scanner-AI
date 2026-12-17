@@ -80,8 +80,9 @@ internal fun pageOutline(source: Mat): List<Corner>? {
             Imgproc.resize(gray,it,Size(),scale,scale,Imgproc.INTER_AREA)
         }
         // Faint paper on a light desk can be less pronounced than a gentle
-        // lighting gradient. Test the flattened mask against the original pixels.
-        if (leveledMask(edges,mask)) findPaper()?.let { return it }
+        // lighting gradient. Test both additive and multiplicative reflectance masks.
+        if (leveledMask(edges,mask,proportional=false)) findPaper()?.let { return it }
+        if (leveledMask(edges,mask,proportional=true)) findPaper()?.let { return it }
         Imgproc.Canny(edges,mask,13.0,29.0)
         findPaper(Imgproc.RETR_LIST)?.let { return it }
         Imgproc.Canny(edges,mask,4.0,10.0)
@@ -108,7 +109,7 @@ internal fun pageOutline(source: Mat): List<Corner>? {
 // A small corner patch estimates the visible backing, provided the four
 // patches are consistent with a gradual illumination change. Extrapolate
 // the bilinear background from patch centers, not from the image bounds.
-private fun leveledMask(input: Mat, output: Mat): Boolean {
+private fun leveledMask(input: Mat, output: Mat, proportional: Boolean = false): Boolean {
     val scale = min(1.0,320.0/max(input.cols(),input.rows()))
     val small = Mat()
     try {
@@ -130,7 +131,8 @@ private fun leveledMask(input: Mat, output: Mat): Boolean {
         val c = backing(w-size,h-size)
         val d = backing(0,h-size)
         val low = minOf(a,b,c,d)
-        if (low < 100 || maxOf(a,b,c,d)-low !in 4f..112f || abs(a+c-b-d) > 22) return false
+        if (low < 100 || maxOf(a,b,c,d)-low > 112f || abs(a+c-b-d) > 22) return false
+        if (proportional && maxOf(a,b,c,d)-low < 12f) return false
         val origin = (size-1)*.5f
         for (y in 0 until h) {
             val t = (y-origin)/(h-size)
@@ -138,13 +140,16 @@ private fun leveledMask(input: Mat, output: Mat): Boolean {
             val step = (b+(c-b)*t-left)/(w-size)
             for (x in 0 until w) {
                 val i = y*w+x
-                val difference = (pixels[i].toInt() and 255)-left-(x-origin)*step
-                pixels[i] = if (difference >= 5) (-1).toByte() else 0
+                val bg = left+(x-origin)*step
+                val difference = (pixels[i].toInt() and 255)-bg
+                val limit = if (proportional) max(4.2f, bg*.043f) else 5f
+                pixels[i] = if (difference >= limit) (-1).toByte() else 0
             }
         }
         output.create(h,w,CvType.CV_8UC1)
         output.put(0,0,pixels)
-        return Core.countNonZero(output) > w*h/10
+        val nz = Core.countNonZero(output)
+        return nz > w*h/10 && nz < w*h*9/10
     } finally { small.release() }
 }
 
@@ -152,6 +157,7 @@ private fun leveledMask(input: Mat, output: Mat): Boolean {
 // Test several positions on each edge so a shadow or a single text line cannot decide the crop.
 private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h: Int, strict: Boolean = false): Boolean {
     val distance = (min(w,h)*.018f).coerceIn(3f,10f)
+    val nearStep = max(3f, min(w,h)*.0058f)
     fun brightness(x: Float,y: Float): Int {
         val row = y.roundToInt().coerceIn(0,h-1)
         val col = x.roundToInt().coerceIn(0,w-1)
@@ -166,7 +172,9 @@ private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h:
         val b = points[(i+1)%4]
         val dx = (b.x-a.x)*(w-1)
         val dy = (b.y-a.y)*(h-1)
-        val scale = distance/hypot(dx,dy)
+        val len = hypot(dx,dy)
+        val scale = distance/len
+        val near = nearStep/len
         var brighter = 0
         var darker = 0
         var paired = 0
@@ -184,11 +192,16 @@ private fun supportedByPaper(points: List<Corner>, pixels: ByteArray, w: Int, h:
             if (paper >= 145 && min(inner,outer) <= paper-60 &&
                 abs(brightness(x-dy*scale*5,y+dx*scale*5)-paper) < 20 &&
                 abs(brightness(x+dy*scale*5,y-dx*scale*5)-paper) < 20) paired++
-            val near = 3f/hypot(dx,dy)
             val stepContrast = brightness(x-dy*near,y+dx*near)-brightness(x+dy*near,y-dx*near)
-            if (inner-outer >= 4 && inside-outside >= 4 && stepContrast >= max((inner-outer)*.58f,(inside-outside)*.39f)) {
-                // Check beyond even a broad printed rule before accepting a line-only crop.
-                if (!strict || inside-brightness(x+dy*scale*4,y-dx*scale*4) >= 4) brighter++
+            // Printed text inside a narrow margin can darken `inside` while `inner`
+            // is still clear paper and `outside` remains on the darker backing.
+            val insidePaper = max(inner, inside)
+            if (inner-outer >= 4 && insidePaper-outside >= 4 &&
+                stepContrast >= max((inner-outer)*.55f,(insidePaper-outside)*.38f)) {
+                val out4 = brightness(x+dy*scale*4,y-dx*scale*4)
+                // Check beyond a broad printed rule, while allowing a gentle desk lighting ramp.
+                if (!strict || insidePaper-out4 >= 4 ||
+                    (inner-outer in 4..24 && out4-outside in 0..8 && stepContrast >= (inner-outer)*.65f)) brighter++
             }
             if (outer-inner >= 6 && outside-inside >= 6 && -stepContrast >= (outer-inner)*.54f) {
                 // Dense text on a white sheet can look like a dark rectangle after closing.
@@ -299,9 +312,12 @@ private data class Edge(val x: Double, val y: Double, val dx: Double, val dy: Do
 
 private fun refineBoundary(p: List<Corner>, pixels: ByteArray, w: Int, h: Int): List<Corner>? {
     val radius = (min(w,h)*.037).roundToInt().coerceIn(5,32)
-    val profile = IntArray(radius*2+13)
+    val span = radius*2+15
+    val profiles = Array(4) { IntArray(21 * span) }
     val offsets = DoubleArray(21)
-    fun fit(a: Corner,b: Corner): Edge? {
+    for (edge in 0..3) {
+        val a = p[edge]
+        val b = p[(edge+1)%4]
         val x = a.x.toDouble()*(w-1)
         val y = a.y.toDouble()*(h-1)
         val dx = b.x.toDouble()*(w-1)-x
@@ -309,30 +325,53 @@ private fun refineBoundary(p: List<Corner>, pixels: ByteArray, w: Int, h: Int): 
         val length = hypot(dx,dy)
         val nx = -dy/length
         val ny = dx/length
-        // Look perpendicular to the side. Prefer a nearby step over distant text.
+        val dest = profiles[edge]
         for (i in offsets.indices) {
             val t = (i+2)/24.0
             val cx = x + t*dx
             val cy = y + t*dy
-            for (j in profile.indices) {
-                val d = j-radius-6
+            for (j in 0 until span) {
+                val d = j-radius-7
                 val col = (cx+d*nx).roundToInt().coerceIn(0,w-1)
                 val row = (cy+d*ny).roundToInt().coerceIn(0,h-1)
-                profile[j] = pixels[row*w+col].toInt() and 255
+                dest[i*span+j] = pixels[row*w+col].toInt() and 255
             }
-            fun strength(j: Int) = abs(profile[j+2]-profile[j-2])
+        }
+    }
+
+    fun fit(edgeIdx: Int, polarity: Int): Edge? {
+        val a = p[edgeIdx]
+        val b = p[(edgeIdx+1)%4]
+        val x = a.x.toDouble()*(w-1)
+        val y = a.y.toDouble()*(h-1)
+        val dx = b.x.toDouble()*(w-1)-x
+        val dy = b.y.toDouble()*(h-1)-y
+        val length = hypot(dx,dy)
+        val nx = -dy/length
+        val ny = dx/length
+        val src = profiles[edgeIdx]
+        // Look perpendicular to the side with consistent polarity so printed text
+        // inside a pale margin or a narrow desk groove cannot outvote the paper edge.
+        for (i in offsets.indices) {
+            val baseIdx = i*span
+            fun strength(j: Int) = polarity * ((src[baseIdx+j+2]+src[baseIdx+j+3]) - (src[baseIdx+j-2]+src[baseIdx+j-3])) * .5
             var best = 0.0
             var offset = Double.NaN
-            for (j in 6 until profile.size-6) {
+            for (j in 7 until span-7) {
                 val value = strength(j)
-                if (value < 4 || value < .46*abs(profile[j+6]-profile[j-6]) || value < strength(j-1) || value < strength(j+1)) continue
-                val d = j-radius-6
-                val score = min(value,48)/(1.0+abs(d)*.12)
-                if (score <= best) continue
                 val before = strength(j-1)
                 val after = strength(j+1)
-                val peak = 2*value-before-after
-                offset = d + if (peak == 0) 0.0 else (after-before)*.5/peak
+                if (value < 3.2 || value < before || value < after) continue
+                val far = polarity * ((src[baseIdx+j+5]+src[baseIdx+j+6]+src[baseIdx+j+7]) -
+                    (src[baseIdx+j-5]+src[baseIdx+j-6]+src[baseIdx+j-7])) / 3.0
+                if (far < 3.2 || value < .34*far || value > 1.8*far+3.5) continue
+                val d = j-radius-7
+                val score = min(value,48.0)/(1.0+abs(d)*.12)
+                if (score <= best) continue
+                val bClamped = max(0.0, before)
+                val aClamped = max(0.0, after)
+                val peak = 2*value-bClamped-aClamped
+                offset = d + if (peak <= 0.0) 0.0 else (aClamped-bClamped)*.5/peak
                 best = score
             }
             offsets[i] = offset
@@ -372,17 +411,27 @@ private fun refineBoundary(p: List<Corner>, pixels: ByteArray, w: Int, h: Int): 
         if (max(abs(start),abs(start+delta)) > radius*1.3) return null
         return Edge(x+nx*start,y+ny*start,dx+nx*delta,dy+ny*delta)
     }
-    val edges = List(4) { fit(p[it],p[(it+1)%4]) ?: return null }
-    val intersections = List(4) {
-        val a = edges[it]
-        val b = edges[(it+3)%4]
-        val cross = a.dx*b.dy-a.dy*b.dx
-        if (abs(cross) < 1) return null
-        val t = ((b.x-a.x)*b.dy-(b.y-a.y)*b.dx)/cross
-        val x = (a.x+t*a.dx)/(w-1)
-        val y = (a.y+t*a.dy)/(h-1)
-        if (x !in -.01..1.01 || y !in -.01..1.01) return null
-        Corner(x.toFloat().coerceIn(0f,1f),y.toFloat().coerceIn(0f,1f))
+
+    for (polarity in intArrayOf(1, -1)) {
+        val edges = ArrayList<Edge>(4)
+        for (i in 0..3) {
+            val e = fit(i, polarity) ?: break
+            edges.add(e)
+        }
+        if (edges.size != 4) continue
+        val intersections = ArrayList<Corner>(4)
+        for (it in 0..3) {
+            val a = edges[it]
+            val b = edges[(it+3)%4]
+            val cross = a.dx*b.dy-a.dy*b.dx
+            if (abs(cross) < 1) break
+            val t = ((b.x-a.x)*b.dy-(b.y-a.y)*b.dx)/cross
+            val x = (a.x+t*a.dx)/(w-1)
+            val y = (a.y+t*a.dy)/(h-1)
+            if (x !in -.01..1.01 || y !in -.01..1.01) break
+            intersections.add(Corner(x.toFloat().coerceIn(0f,1f),y.toFloat().coerceIn(0f,1f)))
+        }
+        if (intersections.size == 4 && validCrop(intersections)) return intersections
     }
-    return intersections.takeIf(::validCrop)
+    return null
 }
