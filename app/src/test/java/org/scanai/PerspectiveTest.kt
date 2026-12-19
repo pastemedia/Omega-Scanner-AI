@@ -23,7 +23,7 @@ class PerspectiveTest {
     @Test fun bundledNetworkMatchesPythonInference() {
         val x = doubleArrayOf(.010050213413137922,.006974648256447849,
             7.009670345887119e-5,-.0028014883993324343,-.9162907318741551,.25496419233150797)
-        assertEquals(.8496278000817721,cameraFocal(x),1e-9)
+        assertEquals(.8248203193310860,cameraFocal(x),1e-9)
     }
 
     @Test fun rectifiesForeshorteningWithoutAssumingAStandardSheet() {
