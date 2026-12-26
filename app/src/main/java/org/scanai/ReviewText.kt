@@ -79,11 +79,16 @@ internal fun ReviewText(vm: ScannerModel, session: ReviewSession, close: ()->Uni
                     }) { Text("Save") }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                    val showPhoto = maxHeight > 375.dp
-                    val compact = maxHeight < 250.dp
+                    val showPhoto = maxHeight > 210.dp
+                    val compactPhoto = maxHeight <= 375.dp
+                    val compact = maxHeight < 210.dp
                     val scroll = rememberScrollState()
                     Column(if (compact) Modifier.fillMaxSize().verticalScroll(scroll) else Modifier.fillMaxSize()) {
-                        if (showPhoto) ZoomPage(page,Modifier.fillMaxWidth().weight(.8f))
+                        if (showPhoto) ZoomPage(
+                            page,
+                            if (compactPhoto) Modifier.fillMaxWidth().height(120.dp)
+                            else Modifier.fillMaxWidth().weight(.8f)
+                        )
                         Row(Modifier.fillMaxWidth(),
                             verticalAlignment=Alignment.CenterVertically) {
                             PrintedTextPicker(lang, Modifier.weight(1f)) { selected, _ -> lang=selected }

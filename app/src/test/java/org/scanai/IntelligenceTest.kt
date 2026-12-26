@@ -20,6 +20,14 @@ class IntelligenceTest {
         assertEquals("",editedBoxes("one\ntwo","together",boxes))
     }
 
+    @Test fun editedBoxesPreservesUnchangedLinesAcrossNewlineEdits() {
+        val boxes = "1,10,100,30,90;1,40,100,60,92;1,70,100,90,95"
+        val inserted = editedBoxes("alpha\nbeta\ngamma", "alpha\nINSERTED\nbeta\ngamma", boxes)
+        assertEquals("1,10,100,30,90;;1,40,100,60,92;1,70,100,90,95", inserted)
+        val deleted = editedBoxes("alpha\nbeta\ngamma", "alpha\ngamma", boxes)
+        assertEquals("1,10,100,30,90;1,70,100,90,95", deleted)
+    }
+
     @Test fun retryAndProtectCompleteness() {
         val empty = Recognition("","")
         val low = Recognition("Partly legible text from a full page","",68)

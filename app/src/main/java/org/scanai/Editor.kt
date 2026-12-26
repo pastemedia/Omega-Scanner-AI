@@ -106,6 +106,18 @@ private fun List<Corner>.moveCorner(index: Int, dx: Float, dy: Float): List<Corn
     return toMutableList().apply { this[index] = to }.takeIf(::validCrop)
 }
 
+private fun List<Corner>.moveEdge(edge: Int, dx: Float, dy: Float): List<Corner>? {
+    val a = this[edge]
+    val b = this[(edge + 1) % 4]
+    val na = Corner((a.x + dx).coerceIn(0f, 1f), (a.y + dy).coerceIn(0f, 1f))
+    val nb = Corner((b.x + dx).coerceIn(0f, 1f), (b.y + dy).coerceIn(0f, 1f))
+    if (na == a && nb == b) return null
+    return toMutableList().apply {
+        this[edge] = na
+        this[(edge + 1) % 4] = nb
+    }.takeIf(::validCrop)
+}
+
 private fun DrawScope.drawPreview(image: ImageBitmap, left: Float, top: Float, w: Float, h: Float) {
     drawImage(image, srcOffset = IntOffset.Zero, srcSize = IntSize(image.width, image.height),
         dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
@@ -142,6 +154,7 @@ private fun DrawScope.drawLoupe(image: ImageBitmap, bounds: Rect, point: Corner)
 private fun CropCanvas(image: ImageBitmap, corners: List<Corner>, update: (List<Corner>) -> Unit) {
     val latest by rememberUpdatedState(corners)
     val onMove by rememberUpdatedState(update)
+    // 0..3 = corners, 4..7 = edge midpoints
     var active by remember(image) { mutableIntStateOf(-1) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -162,16 +175,31 @@ private fun CropCanvas(image: ImageBitmap, corners: List<Corner>, update: (List<
             awaitEachGesture {
                 val down = awaitFirstDown()
                 var points = latest
-                val i = points.indices.minBy { (bounds.screen(points[it]) - down.position).getDistance() }
-                if ((bounds.screen(points[i]) - down.position).getDistance() > hitRadius) return@awaitEachGesture
+                val cornerIdx = points.indices.minBy { (bounds.screen(points[it]) - down.position).getDistance() }
+                val cornerDist = (bounds.screen(points[cornerIdx]) - down.position).getDistance()
+                var handle = if (cornerDist <= hitRadius) cornerIdx else -1
+                if (handle < 0) {
+                    val midIdx = (0..3).minBy { e ->
+                        val a = bounds.screen(points[e])
+                        val b = bounds.screen(points[(e + 1) % 4])
+                        (Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f) - down.position).getDistance()
+                    }
+                    val a = bounds.screen(points[midIdx])
+                    val b = bounds.screen(points[(midIdx + 1) % 4])
+                    val midDist = (Offset((a.x + b.x) / 2f, (a.y + b.y) / 2f) - down.position).getDistance()
+                    if (midDist <= hitRadius) handle = 4 + midIdx
+                }
+                if (handle < 0) return@awaitEachGesture
                 down.consume()
-                active = i
+                active = handle
                 try {
                     drag(down.id) { change ->
                         val delta = change.positionChange()
                         change.consume()
                         // Accumulate each event, including those between consecutive frames.
-                        points.moveCorner(i, delta.x / width, delta.y / height)?.let {
+                        val moved = if (handle < 4) points.moveCorner(handle, delta.x / width, delta.y / height)
+                        else points.moveEdge(handle - 4, delta.x / width, delta.y / height)
+                        moved?.let {
                             points = it
                             onMove(it)
                         }
@@ -194,6 +222,12 @@ private fun CropCanvas(image: ImageBitmap, corners: List<Corner>, update: (List<
             drawPath(mask, Color.Black.copy(alpha=.48f))
             drawPath(outline, cropDark, style = Stroke(3.5.dp.toPx()))
             drawPath(outline, cropGreen, style = Stroke(1.8.dp.toPx()))
+            for (e in 0..3) {
+                val mid = Offset((points[e].x + points[(e + 1) % 4].x) / 2f, (points[e].y + points[(e + 1) % 4].y) / 2f)
+                val r = if (active == 4 + e) 9.dp.toPx() else 6.5.dp.toPx()
+                drawCircle(cropDark, r + 1.dp.toPx(), mid)
+                drawCircle(if (active == 4 + e) cropGreen else Color.White, r, mid)
+            }
             points.forEachIndexed { i, p ->
                 val radius = if (active == i) 15.dp.toPx() else 11.dp.toPx()
                 drawCircle(cropDark, radius + 1.dp.toPx(), p)
@@ -201,7 +235,16 @@ private fun CropCanvas(image: ImageBitmap, corners: List<Corner>, update: (List<
                 drawCircle(cropDark, 6.dp.toPx(), p)
                 drawCircle(cropGreen, 2.dp.toPx(), p)
             }
-            corners.getOrNull(active)?.let { drawLoupe(image, bounds, it) }
+            val loupePoint = when (active) {
+                in 0..3 -> corners.getOrNull(active)
+                in 4..7 -> {
+                    val a = corners[active - 4]
+                    val b = corners[(active - 3) % 4]
+                    Corner((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+                }
+                else -> null
+            }
+            loupePoint?.let { drawLoupe(image, bounds, it) }
         }
         corners.forEachIndexed { i, point ->
             val center = bounds.screen(point)
@@ -239,7 +282,9 @@ fun Editor(vm: ScannerModel,d: Draft,back: ()->Unit) {
                 if (editing) Icon(Icons.Default.Close,"Discard page")
                 else Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back to crop")
             }
-            Text(if (editing) "Crop page" else "Review",Modifier.weight(1f),
+            val baseTitle = if (editing) "Crop page" else "Review"
+            val title = if (vm.importRemaining > 0) "$baseTitle (+${vm.importRemaining} more)" else baseTitle
+            Text(title,Modifier.weight(1f),
                 style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
             if (!editing) TextButton(onClick=zoom::toggle) {
                 Text(if (zoom.scale>1f) "Fit" else "Zoom")
@@ -298,14 +343,26 @@ private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
                     style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            PrintedTextPicker(d.language, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                convertManipuri = d.manipuri, offerConversion = true) { lang, convert ->
-                vm.draft = d.copy(language = lang, manipuri = convert)
+            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(
+                value=d.readText, role=Role.Switch,
+                onValueChange={ enabled ->
+                    vm.ocrEnabled = enabled
+                    vm.draft = d.copy(readText = enabled)
+                }
+            ).padding(horizontal=16.dp), verticalAlignment=Alignment.CenterVertically) {
+                Text("Read text (OCR)", Modifier.weight(1f), style=MaterialTheme.typography.titleSmall)
+                Switch(checked=d.readText, onCheckedChange=null)
             }
-            if (d.manipuri) Text("Bengali script → Meitei Mayek draft",
-                style=MaterialTheme.typography.bodySmall)
-            else if (d.language == Language.MAYEK) Text("Experimental OCR · check each line",
-                style = MaterialTheme.typography.bodySmall)
+            if (d.readText) {
+                PrintedTextPicker(d.language, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    convertManipuri = d.manipuri, offerConversion = true) { lang, convert ->
+                    vm.draft = d.copy(language = lang, manipuri = convert)
+                }
+                if (d.manipuri) Text("Bengali script → Meitei Mayek draft",
+                    style=MaterialTheme.typography.bodySmall)
+                else if (d.language == Language.MAYEK) Text("Experimental OCR · check each line",
+                    style = MaterialTheme.typography.bodySmall)
+            }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal=6.dp),
             horizontalArrangement=Arrangement.spacedBy(2.dp)) {
@@ -339,9 +396,14 @@ private fun EditorControls(vm: ScannerModel, d: Draft, modifier: Modifier) {
                 Switch(checked=d.smoothWrinkles,onCheckedChange=null)
             }
         }
-        Button(onClick={ if (editing) vm.preview(d) else vm.commit(d) },
+        Button(onClick={ if (editing) vm.preview(d) else vm.commit(d, runOcr = d.readText) },
             modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp).fillMaxWidth().heightIn(min=52.dp)) {
-            Text(if (editing) "Preview page" else if (d.manipuri) "Save and review Mayek" else "Save and read text")
+            Text(when {
+                editing -> "Preview page"
+                !d.readText -> "Save page"
+                d.manipuri -> "Save and review Mayek"
+                else -> "Save and read text"
+            })
         }
     }
 }

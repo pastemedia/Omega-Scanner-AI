@@ -1,10 +1,17 @@
-# ScanAI 0.9.1 • Android preview
+# ScanAI 0.9.3 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
 **Website** [omegaoffsetprinters.in](https://omegaoffsetprinters.in)
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
+
+## What's new in 0.9.3
+
+- **Optional OCR**: Text recognition is now opt-in via the **Read text (OCR)** toggle on the Review screen (remembered across scans), so you can save clean scans instantly without waiting for OCR and run **Read text** anytime later from Document Detail.
+- **Faster multi-page workflows**: Added **Batch** camera capture, multi-photo **Import**, horizontal page swiping in Document Detail, and **Compact (smaller file)** PDF export.
+- **Safer & smoother editing**: Added discard confirmation on Back/Close, edge-midpoint crop handles, Review-preserving **Rotate**, cancellable processing dialogs, tap-to-focus visual ring + haptic feedback, landscape camera rail, one-tap **Copy** text, **Zoom/Fit** in Detail, and a compact scan preview that stays visible above the keyboard during OCR proofreading (plus a **Scan** toggle in Meitei Mayek review).
+- **Imaging pipeline optimizations (0.9.2+)**: Improved auto-crop on pale/narrow-margin pages (`72/72` on held-out perspective set), blended two-axis perspective orthogonality (mean aspect error `0.23%`), cleaner JPEG/dim-light whitening (`cast 0.00`, `variation 0.38`, `0` OCR errors across all 8 cleanup charts), stronger narrow-crease fold lighting, and `0/245` false tilts or bends on upright layouts.
 
 ## Review and scan quality in 0.9.1
 

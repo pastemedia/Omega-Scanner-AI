@@ -1,11 +1,14 @@
 package org.scanai
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -16,7 +19,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,15 +64,30 @@ internal class ReviewSession(val page: Page, convert: Boolean) {
 @Composable
 fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
     val context=LocalContext.current
+    val clipboard=LocalClipboardManager.current
     val doc=scan.doc
     val pages=scan.pages
     val page=pages.find { it.id==vm.current } ?: pages.firstOrNull() ?: return
     val index=pages.indexOf(page)
     val issues=remember(page) { uncertainLines(page.text,page.boxes).size }
+    val zoom=remember(page.id) { PageZoom() }
+    val pagerState=rememberPagerState(initialPage = index.coerceAtLeast(0)) { pages.size }
+    LaunchedEffect(index, pages.size) {
+        if (index in pages.indices && pagerState.currentPage != index) {
+            pagerState.animateScrollToPage(index)
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, pages) {
+        pages.getOrNull(pagerState.settledPage)?.let { settled ->
+            if (vm.current != settled.id) vm.current = settled.id
+        }
+    }
     var panel by rememberSaveable(page.id) { mutableStateOf<Panel?>(null) }
     var format by rememberSaveable(page.id) { mutableStateOf(Format.PDF) }
+    var pdfQuality by rememberSaveable(doc.id) { mutableStateOf(PdfQuality.ORIGINAL) }
     var pendingPage by rememberSaveable(doc.id) { mutableStateOf<String?>(null) }
     var pendingFormat by rememberSaveable(doc.id) { mutableStateOf<Format?>(null) }
+    var pendingQuality by rememberSaveable(doc.id) { mutableStateOf(PdfQuality.ORIGINAL) }
     val hasMayek = remember(pages) { pages.any { it.mayek != null } }
     val stale = remember(pages) { pages.filter { it.mayekNeedsReview }.map { it.position+1 } }
     val canConvert = remember(page) { page.mayek != null || MayekScript.hasSource(page.text) }
@@ -80,13 +100,14 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val requested = pendingFormat
+        val quality = pendingQuality
         val original = pages.find { it.id == pendingPage }
         pendingFormat = null
         pendingPage = null
         if (result.resultCode == android.app.Activity.RESULT_OK) result.data?.data?.let { uri ->
             if (requested == null || original == null || (requested.converted && (!hasMayek || stale.isNotEmpty()))) {
                 vm.message = "The scan changed. Review it and export again."
-            } else vm.output(scan,original,requested,uri) {}
+            } else vm.output(scan,original,requested,uri,quality) {}
         }
     }
     fun share(file: File, selected: Format) {
@@ -104,10 +125,25 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             IconButton(onClick={vm.selected=null}) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft,"Library") }
             Text(doc.title,Modifier.weight(1f).clickable { panel=Panel.RENAME },maxLines=1,
                 overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold,fontFamily=documentFont(doc.title))
+            TextButton(onClick=zoom::toggle) { Text(if (zoom.scale > 1f) "Fit" else "Zoom") }
             IconButton(onClick={panel=Panel.RENAME}) { Icon(Icons.Default.Edit,"Rename and organize") }
             IconButton(onClick={panel=Panel.DELETE}) { Icon(Icons.Default.Delete,"Delete") }
         }
-        PageLayout(Modifier.fillMaxWidth().weight(1f),page={ area -> ZoomPage(page,area) }) {
+        PageLayout(Modifier.fillMaxWidth().weight(1f),page={ area ->
+            if (pages.size > 1) {
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = zoom.scale <= 1.01f,
+                    modifier = area
+                ) { pageIdx ->
+                    val item = pages[pageIdx]
+                    if (item.id == page.id) ZoomPage(item, Modifier.fillMaxSize(), zoom)
+                    else ZoomPage(item, Modifier.fillMaxSize())
+                }
+            } else {
+                ZoomPage(page, area, zoom)
+            }
+        }) {
             if (pages.size>1) {
                 val state=rememberLazyListState()
                 LaunchedEffect(index) { state.animateScrollToItem(index) }
@@ -134,8 +170,22 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
                     })
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton(onClick={vm.review.open(page)},modifier=Modifier.weight(1f)) { Text(if (issues>0) "Review ($issues)" else "Edit text") }
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick={vm.review.open(page)},modifier=Modifier.weight(1f)) {
+                    Text(when {
+                        issues > 0 -> "Review ($issues)"
+                        page.text.isBlank() -> "Read text"
+                        else -> "Edit text"
+                    })
+                }
+                if (page.text.isNotBlank()) {
+                    OutlinedButton(onClick={
+                        clipboard.setText(AnnotatedString(page.text))
+                        if (android.os.Build.VERSION.SDK_INT < 33) {
+                            Toast.makeText(context, "Text copied", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("Copy") }
+                }
                 FilledTonalButton(onClick={format=Format.PDF; panel=Panel.EXPORT},modifier=Modifier.weight(1f)) { Text("Export") }
             }
             ScanButtons("Add page",camera,pick)
@@ -175,6 +225,17 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
                         Text(f.title)
                     }
                 }
+                if (format == Format.PDF || format == Format.MAYEK_PDF) {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text("PDF size", style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(bottom = 4.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PdfQuality.entries.forEach { q ->
+                            FilterChip(selected = pdfQuality == q, onClick = { pdfQuality = q },
+                                label = { Text(q.label) })
+                        }
+                    }
+                }
                 if (!format.converted && format!=Format.JPEG && pages.any { it.language == Language.MAYEK.code }) {
                     Text("Includes text read directly from printed Meitei Mayek. Check the recognition before sharing.")
                 }
@@ -190,11 +251,14 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
                     }
                 }
                 if (format!=Format.JPEG && pages.any { it.text.isBlank() && (!format.converted || it.mayek==null) })
-                    Text("Some pages have no recognized text.",color=MaterialTheme.colorScheme.error)
+                    Text("Some pages have no OCR text yet (images will still export).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },confirmButton={TextButton(enabled=!format.converted || (hasMayek && stale.isEmpty()),onClick={
             pendingPage=page.id
             pendingFormat=format
+            pendingQuality=pdfQuality
             close()
             save.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -203,8 +267,9 @@ fun Detail(vm: ScannerModel,scan: Scan,camera: ()->Unit,pick: ()->Unit) {
             })
         }) { Text("Save as…") }},dismissButton={TextButton(enabled=!format.converted || (hasMayek && stale.isEmpty()),onClick={
             val selected = format
+            val quality = pdfQuality
             close()
-            vm.output(scan,page,selected,null) { share(it,selected) }
+            vm.output(scan,page,selected,null,quality) { share(it,selected) }
         }) { Text("Share") }})
         null -> Unit
     }

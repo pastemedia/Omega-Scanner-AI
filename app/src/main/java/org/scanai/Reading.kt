@@ -81,16 +81,46 @@ fun uncertainLines(text: String, boxes: String): Set<Int> {
     }
 }
 
-// Discard stale confidence when a person corrects a line. Preserve its position.
+// Discard stale confidence when a person corrects a line. Preserve its position,
+// and retain boxes for unchanged lines even when newlines are inserted or deleted.
 fun editedBoxes(original: String, edited: String, boxes: String): String {
     if (original == edited) return boxes
     val before = original.lines()
     val after = edited.lines()
     val rows = boxes.split(';')
-    if (before.size != after.size || before.size != rows.size) return ""
-    return rows.mapIndexed { i, s ->
-        if (before[i] == after[i]) s else LineBox.decode(s)?.copy(confidence=null)?.encode().orEmpty()
-    }.joinToString(";")
+    if (before.size != rows.size) return ""
+    if (before.size == after.size) {
+        return rows.mapIndexed { i, s ->
+            if (before[i] == after[i]) s else LineBox.decode(s)?.copy(confidence=null)?.encode().orEmpty()
+        }.joinToString(";")
+    }
+    // Guard against huge quadratic DP tables on unusually long pages.
+    if (before.size * after.size > 250_000) return ""
+    val m = before.size
+    val n = after.size
+    val dp = Array(m + 1) { IntArray(n + 1) }
+    for (i in m - 1 downTo 0) {
+        for (j in n - 1 downTo 0) {
+            dp[i][j] = if (before[i] == after[j] && before[i].isNotBlank()) dp[i + 1][j + 1] + 1
+            else maxOf(dp[i + 1][j], dp[i][j + 1])
+        }
+    }
+    if (dp[0][0] == 0) return ""
+    val mapped = Array(n) { "" }
+    var i = 0
+    var j = 0
+    while (i < m && j < n) {
+        if (before[i] == after[j] && before[i].isNotBlank() && dp[i][j] == dp[i + 1][j + 1] + 1) {
+            mapped[j] = rows[i]
+            i++
+            j++
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+            i++
+        } else {
+            j++
+        }
+    }
+    return mapped.joinToString(";")
 }
 
 internal fun brightness(rgb: Int) =

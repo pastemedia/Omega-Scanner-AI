@@ -1,8 +1,11 @@
 package org.scanai
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
@@ -69,24 +72,36 @@ class MainActivity : ComponentActivity() {
 private fun App(vm: ScannerModel) {
     val selected = vm.selected
     val context = LocalContext.current
+    var cameraDenied by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) vm.camera=true else vm.message="Allow camera access in Settings or import an image."
+        if (it) {
+            vm.batchCount = 0
+            vm.camera = true
+        } else {
+            cameraDenied = true
+        }
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.importPhoto(it) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.importPhotos(uris)
     }
     val camera = {
-        if (ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)
-            vm.camera=true else permission.launch(Manifest.permission.CAMERA)
+        if (ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) {
+            vm.batchCount = 0
+            vm.camera = true
+        } else permission.launch(Manifest.permission.CAMERA)
     }
     val importImage = { pick.launch(arrayOf("image/*")) }
     val draft = vm.draft
     fun back() {
         when {
-            vm.busy!=null -> return
+            vm.busy!=null -> vm.cancelBusy()
             draft?.result!=null -> vm.draft=draft.copy(result=null)
-            draft!=null -> vm.draft=null
-            vm.camera -> vm.camera=false
+            draft!=null -> confirmDiscard = true
+            vm.camera -> {
+                vm.camera = false
+                vm.batchCount = 0
+            }
             else -> vm.selected=null
         }
     }
@@ -101,12 +116,71 @@ private fun App(vm: ScannerModel) {
         }
         else -> LibraryScreen(vm,camera,importImage)
     }
+    if (confirmDiscard && draft != null) {
+        val remaining = vm.importRemaining
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard this scan?") },
+            text = {
+                Text(if (remaining > 0) "This page will not be saved. $remaining more imported photo${if (remaining > 1) "s are" else " is"} waiting."
+                    else "Your crop and captured photo will not be saved.")
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") }
+            },
+            confirmButton = {
+                Row {
+                    if (remaining > 0) {
+                        TextButton(onClick = {
+                            confirmDiscard = false
+                            vm.discardDraft(clearQueue = true)
+                        }) { Text("Discard all", color = MaterialTheme.colorScheme.error) }
+                    }
+                    TextButton(onClick = {
+                        confirmDiscard = false
+                        vm.discardDraft(clearQueue = false)
+                    }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        )
+    }
+    if (cameraDenied) {
+        AlertDialog(
+            onDismissRequest = { cameraDenied = false },
+            title = { Text("Camera access needed") },
+            text = { Text("Allow camera access in Android Settings to scan with your camera, or import an existing photo instead.") },
+            dismissButton = {
+                TextButton(onClick = {
+                    cameraDenied = false
+                    importImage()
+                }) { Text("Import image") }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    cameraDenied = false
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        })
+                    }.onFailure {
+                        vm.message = "Allow camera access in Settings or import an image."
+                    }
+                }) { Text("Open Settings") }
+            }
+        )
+    }
     vm.busy?.let { label ->
-        Dialog(onDismissRequest={}) {
+        Dialog(onDismissRequest={ if (vm.busyCancellable) vm.cancelBusy() }) {
             Surface(shape=RoundedCornerShape(20.dp)) {
-                Row(Modifier.padding(24.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.padding(start=24.dp,top=20.dp,bottom=20.dp,end=if (vm.busyCancellable) 12.dp else 24.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=3.dp)
-                    Text(label,Modifier.padding(start=16.dp))
+                    Text(label,Modifier.padding(start=16.dp).weight(1f, fill = false))
+                    if (vm.busyCancellable) {
+                        TextButton(onClick = vm::cancelBusy, modifier = Modifier.padding(start = 8.dp)) {
+                            Text("Cancel")
+                        }
+                    }
                 }
             }
         }
@@ -128,8 +202,7 @@ fun SavedImage(page: Page, modifier: Modifier, size: Int = 220) =
     SavedImage(page.id, page.position, modifier, size)
 
 @Composable
-internal fun ZoomPage(page: Page, modifier: Modifier) {
-    val zoom = remember(page.id) { PageZoom() }
+internal fun ZoomPage(page: Page, modifier: Modifier, zoom: PageZoom = remember(page.id) { PageZoom() }) {
     SavedImage(page.id,page.position,modifier,1600,zoom)
 }
 

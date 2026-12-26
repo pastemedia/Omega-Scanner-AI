@@ -103,11 +103,10 @@ jobs:
 
           ### Highlights in ${VERSION}
 
-          - **Auto cropping**: Improved pale-paper and narrow-margin boundary detection while keeping negative controls rejected.
-          - **Auto perspective**: Blended two-axis orthogonality with the on-device camera model to cut held-out aspect error.
-          - **Smart whitening & cleanup**: Improved JPEG/dim-light noise detection, paper de-casting, and colored marker accuracy while preserving photos.
-          - **Wrinkle-free lighting**: Improved narrow crease and medium-fold shadow removal while preserving gray fills and soft rules.
-          - **Tilt & curvature**: Eliminated false rotations on upright layouts while keeping tilted tables straightened.
+          - **Optional OCR**: Toggle **Read text (OCR)** on the Review screen (off by default, remembered across scans) to save clean pages instantly and run **Read text** anytime later from Document Detail.
+          - **Multi-page & export upgrades**: Added **Batch** camera capture, multi-photo **Import**, horizontal page swiping, and **Compact (smaller file)** PDF export.
+          - **Safer & smoother editing**: Added discard confirmation, edge-midpoint crop handles, Review-preserving **Rotate**, cancellable processing dialogs, tap-to-focus reticle + haptics, landscape camera rail, one-tap **Copy**, **Zoom/Fit** in Detail, and a scan preview that stays visible above the keyboard while proofreading OCR.
+          - **Imaging pipeline**: Optimized auto-cropping, two-axis perspective estimation, Smart whitening/de-casting, wrinkle-free fold lighting, and upright-layout tilt protection.
 
           [Installation and usage](https://github.com/${{ github.repository }}/blob/${TAG}/README.md) · [Tests and limitations](https://github.com/${{ github.repository }}/blob/${TAG}/TESTING.md)
           EOF

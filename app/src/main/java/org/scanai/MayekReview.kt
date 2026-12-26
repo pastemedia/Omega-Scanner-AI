@@ -39,6 +39,7 @@ internal fun MayekReview(vm: ScannerModel, session: ReviewSession, close: () -> 
     var text by session.edits
     var action by remember { mutableStateOf<MayekAction?>(null) }
     var suggestion by remember { mutableStateOf<String?>(null) }
+    var showScan by remember { mutableStateOf(false) }
     val mayek = remember { FontFamily(Font(R.font.mayek)) }
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -69,15 +70,19 @@ internal fun MayekReview(vm: ScannerModel, session: ReviewSession, close: () -> 
                     TextButton(onClick = ::cancel) { Text("Cancel") }
                     Text("Meitei Mayek", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    TextButton(onClick = { showScan = !showScan }) { Text(if (showScan) "Hide scan" else "Scan") }
                     TextButton(enabled = text.isNotBlank(), onClick = {
                         vm.saveMayek(page, text, close)
                     }) { Text("Save") }
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                     val wide = maxWidth >= 600.dp
-                    val available = (maxHeight - 184.dp).coerceAtLeast(320.dp)
+                    val available = (maxHeight - if (showScan) 340.dp else 184.dp).coerceAtLeast(280.dp)
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (showScan) {
+                            ZoomPage(page, Modifier.fillMaxWidth().height(160.dp))
+                        }
                         Text("For Manipuri written in Bengali script only. Saving keeps the original text.",
                             style = MaterialTheme.typography.bodyMedium)
                         if (page.mayekNeedsReview) {

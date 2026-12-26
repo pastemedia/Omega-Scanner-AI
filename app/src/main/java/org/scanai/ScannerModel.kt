@@ -18,7 +18,7 @@ import java.util.UUID
 data class Draft(val image: Bitmap, val corners: List<Corner>, val filter: Filter = Filter.SMART,
                  val language: Language = Language.ENGLISH, val result: Bitmap? = null, val manipuri: Boolean = false,
                  val autoCorners: List<Corner>? = null, val shape: PaperShape = PaperShape.AUTO,
-                 val focalHint: Double? = null, val smoothWrinkles: Boolean = true) {
+                 val focalHint: Double? = null, val smoothWrinkles: Boolean = true, val readText: Boolean = false) {
     init {
         require(!manipuri || language == Language.BENGALI) { "Conversion requires Bengali-script input" }
     }
@@ -43,11 +43,18 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
     var camera by mutableStateOf(false)
     var draft by mutableStateOf<Draft?>(null)
     var busy by mutableStateOf<String?>(null)
+    var busyCancellable by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
     var folder by mutableStateOf("")
     var language by mutableStateOf(Language.ENGLISH)
+    var ocrEnabled by mutableStateOf(false)
+    var importRemaining by mutableIntStateOf(0)
+    var batchCount by mutableIntStateOf(0)
     private var manipuri = false
     private var releaseJob: Job? = null
+    private var activeJob: Job? = null
+    private val importQueue = ArrayDeque<Uri>()
+    private var pendingNextImport: Uri? = null
 
     private fun releaseAfterBatch() {
         releaseJob?.cancel()
@@ -63,18 +70,42 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
-    private fun task(label: String, block: suspend ()->Unit) {
+    fun cancelBusy() {
+        if (!busyCancellable) return
+        activeJob?.cancel()
+    }
+
+    private fun task(label: String, cancellable: Boolean = false, block: suspend ()->Unit) {
         if (busy!=null) return
         busy = label
-        viewModelScope.launch {
+        busyCancellable = cancellable
+        activeJob = viewModelScope.launch {
             try { block() }
-            catch (e: CancellationException) { throw e }
+            catch (e: CancellationException) {
+                if (cancellable) message = "Cancelled"
+                throw e
+            }
             catch (e: Exception) { message = e.localizedMessage ?: "Unable to complete this action" }
-            finally { busy = null }
+            finally {
+                busy = null
+                busyCancellable = false
+                activeJob = null
+                val next = pendingNextImport
+                pendingNextImport = null
+                if (next != null) importPhoto(next)
+            }
         }
     }
 
-    fun importPhoto(uri: Uri) = task("Opening image") {
+    fun importPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        importQueue.clear()
+        for (i in 1 until uris.size) importQueue.addLast(uris[i])
+        importRemaining = importQueue.size
+        importPhoto(uris.first())
+    }
+
+    fun importPhoto(uri: Uri) = task("Opening image", cancellable = true) {
         val file = File.createTempFile("import",".jpg",app.cacheDir)
         try {
             withContext(Dispatchers.IO) {
@@ -86,9 +117,72 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
         } finally { file.delete() }
     }
 
-    fun capture(file: File) = task("Finding edges") {
+    fun discardDraft(clearQueue: Boolean = false) {
+        draft = null
+        if (clearQueue) {
+            importQueue.clear()
+            importRemaining = 0
+            return
+        }
+        val next = importQueue.removeFirstOrNull()
+        importRemaining = importQueue.size
+        if (next != null) importPhoto(next)
+    }
+
+    fun capture(file: File) = task("Finding edges", cancellable = true) {
         camera = false
         try { open(file) } finally { file.delete() }
+    }
+
+    fun batchCapture(file: File, onComplete: () -> Unit = {}) = task("Adding page to batch", cancellable = true) {
+        val id = UUID.randomUUID().toString()
+        val imageFile = PendingPhoto(app.photo(id))
+        var committed = false
+        try {
+            val bitmap = withContext(Dispatchers.Default) {
+                val device = app.getSystemService(android.app.ActivityManager::class.java)
+                val side = scanLimit(device.memoryClass, device.isLowRamDevice)
+                val raw = decode(file, side)
+                val corners = detect(raw) ?: frame
+                val hint = cameraHint(file, raw)
+                try {
+                    process(raw, corners, Filter.SMART, PaperShape.AUTO, hint, true)
+                } finally {
+                    raw.recycle()
+                }
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    imageFile.write { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 96, it)) }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            val existing = selected
+            val docId = existing ?: UUID.randomUUID().toString()
+            val doc = if (existing != null) null else Document(
+                docId,
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("'Scan' · d MMM yyyy · HH:mm")),
+                folder
+            )
+            busyCancellable = false
+            withContext(NonCancellable) {
+                db.withTransaction {
+                    if (doc != null) library.insert(doc)
+                    else check(library.touch(docId, System.currentTimeMillis()) == 1) { "Document was removed" }
+                    library.insert(Page(id, docId, library.nextPosition(docId), language.code, "", ""))
+                    imageFile.publish()
+                }
+                committed = true
+            }
+            selected = docId
+            current = id
+            batchCount++
+            onComplete()
+        } finally {
+            file.delete()
+            if (!committed) imageFile.discard()
+        }
     }
 
     private suspend fun open(file: File) {
@@ -98,45 +192,61 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
             val image = decode(file,side)
             val automatic = detect(image)
             Draft(image, automatic ?: frame, language=language, manipuri=manipuri, autoCorners=automatic,
-                focalHint=cameraHint(file,image))
+                focalHint=cameraHint(file,image), readText=ocrEnabled)
         }
     }
 
-    fun turn(d: Draft) = task("Rotating") {
-        val rotated = withContext(Dispatchers.Default) { rotate(d.image) }
-        draft = d.copy(image=rotated,corners=rotateCorners(d.corners),
-            autoCorners=d.autoCorners?.let(::rotateCorners),result=null)
+    fun turn(d: Draft) = task("Rotating", cancellable = true) {
+        val stayOnReview = d.result != null
+        val next = withContext(Dispatchers.Default) {
+            val rotated = rotate(d.image)
+            val corners = rotateCorners(d.corners)
+            val auto = d.autoCorners?.let(::rotateCorners)
+            val updated = d.copy(image = rotated, corners = corners, autoCorners = auto, result = null)
+            if (stayOnReview) updated.copy(result = process(rotated, corners, d.filter, d.shape, d.focalHint, d.smoothWrinkles))
+            else updated
+        }
+        draft = next
     }
 
-    fun preview(d: Draft) = task("Preparing page") {
+    fun preview(d: Draft) = task("Preparing page", cancellable = true) {
         draft = d.copy(result=withContext(Dispatchers.Default) {
             process(d.image,d.corners,d.filter,d.shape,d.focalHint,d.smoothWrinkles)
         })
     }
 
-    fun commit(d: Draft) = task(if (d.manipuri) "Reading Manipuri in Bengali script" else "Reading ${d.language.label} text") {
+    fun commit(d: Draft, runOcr: Boolean = d.readText) = task(
+        when {
+            !runOcr -> "Saving page"
+            d.manipuri -> "Reading Manipuri in Bengali script"
+            else -> "Reading ${d.language.label} text"
+        },
+        cancellable = true
+    ) {
         val bitmap = requireNotNull(d.result)
         val existing = selected
         val docId = existing ?: UUID.randomUUID().toString()
         val doc = if (existing != null) null else Document(docId,
-            LocalDateTime.now().format(DateTimeFormatter.ofPattern("'Scan' · d MMM yyyy HHmmss")),folder)
+            LocalDateTime.now().format(DateTimeFormatter.ofPattern("'Scan' · d MMM yyyy · HH:mm")),folder)
         val id = UUID.randomUUID().toString()
         val image = PendingPhoto(app.photo(id))
         var committed = false
         try {
-            releaseJob?.cancel()
+            if (runOcr) releaseJob?.cancel()
             val ocr = try {
                 withContext(Dispatchers.IO) {
                     image.write { check(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it)) }
-                    try {
+                    if (!runOcr) null
+                    else try {
                         if (d.manipuri) OfflineReader.readManipuri(app,bitmap)
                         else OfflineReader.read(app,bitmap,d.language)
                     } catch (_: Exception) { null }
                 }
-            } finally { releaseAfterBatch() }
+            } finally { if (runOcr) releaseAfterBatch() }
             val text = ocr?.text.orEmpty()
             // Once the transaction starts, do not let cancellation separate a committed
             // row from its JPEG. Cancellation during OCR still cleans up the file.
+            busyCancellable = false
             withContext(NonCancellable) {
                 db.withTransaction {
                     if (doc != null) library.insert(doc)
@@ -146,12 +256,19 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
                 }
                 committed = true
             }
+            ocrEnabled = runOcr
             language = d.language
             manipuri = d.manipuri
             selected = docId
             current = id
             draft = null
-            if (d.manipuri && MayekScript.hasSource(text)) reviewMayekId=id
+            val nextUri = importQueue.removeFirstOrNull()
+            importRemaining = importQueue.size
+            if (nextUri != null) {
+                pendingNextImport = nextUri
+            } else if (!runOcr) {
+                // Saved cleanly without OCR; user can run Read text anytime in Detail.
+            } else if (d.manipuri && MayekScript.hasSource(text)) reviewMayekId=id
             else if (ocr==null) message = "Image saved. Text recognition failed. Retry from the text editor."
             else if (text.isBlank()) message = "Image saved. No text found."
             else if (d.manipuri) message = "No Bengali script found. Check the recognized text."
@@ -184,7 +301,7 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
         message=if (text.isNullOrBlank()) "Conversion removed" else "Meitei Mayek saved separately"
     }
 
-    fun reread(page: Page, lang: Language, preview: (Page)->Unit) = task("Running deep OCR") {
+    fun reread(page: Page, lang: Language, preview: (Page)->Unit) = task("Running deep OCR", cancellable = true) {
         releaseJob?.cancel()
         val result = try {
             withContext(Dispatchers.IO) {
@@ -233,13 +350,14 @@ class ScannerModel(val app: Application) : AndroidViewModel(app) {
         current=keep.firstOrNull()
     }
 
-    fun output(scan: Scan,page: Page,format: Format,uri: Uri?,share: (File)->Unit) = task("Exporting") {
+    fun output(scan: Scan,page: Page,format: Format,uri: Uri?,
+               quality: PdfQuality = PdfQuality.ORIGINAL, share: (File)->Unit) = task("Exporting", cancellable = true) {
         val target = withContext(Dispatchers.IO) {
             val dir = File(app.cacheDir,"exports/${UUID.randomUUID()}").apply { mkdirs() }
             val file = File(dir,format.fileName(scan.doc.title))
             var readyToShare = false
             try {
-                file.outputStream().use { export(app,scan,page,format,it) }
+                file.outputStream().use { export(app,scan,page,format,it,quality) }
                 if (uri!=null) requireNotNull(app.contentResolver.openOutputStream(uri,"wt")).use { out ->
                     file.inputStream().use { it.copyTo(out) }
                 }
