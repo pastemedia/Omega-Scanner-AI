@@ -1,4 +1,4 @@
-# ScanAI 0.9.3 • Android preview
+# ScanAI 0.9.4 • Android preview
 
 **Author** SB Luwang<br>
 **Company** Omega Offset Printers<br>
@@ -6,7 +6,7 @@
 
 Scan printed English, Bengali and Meitei Mayek pages into searchable PDFs. Direct Meitei Mayek recognition is experimental. All models ship in the APK, so the first scan works offline without sign-in or Google Play Services. ScanAI also converts Manipuri written in Bengali script into an editable Meitei Mayek draft.
 
-## What's new in 0.9.3
+## What's new in 0.9.4
 
 - **Optional OCR**: Text recognition is now opt-in via the **Read text (OCR)** toggle on the Review screen (remembered across scans), so you can save clean scans instantly without waiting for OCR and run **Read text** anytime later from Document Detail.
 - **Faster multi-page workflows**: Added **Batch** camera capture, multi-photo **Import**, horizontal page swiping in Document Detail, and **Compact (smaller file)** PDF export.
